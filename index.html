@@ -1493,20 +1493,64 @@
       if (p.role === "admin") await adminInfo();
     };
     function alertLabel() {
-      $("alerts").textContent =
-        "Wicket alerts · " + (localStorage.alerts === "yes" ? "On" : "Off");
+      const active = Number(localStorage.pushUntil) > Date.now();
+      $("alerts").textContent = "Wicket alerts · " +
+        (active ? "On" : localStorage.alerts === "yes" ? "Tab only" : "Off");
+      $("alerts").setAttribute("aria-pressed", String(active || localStorage.alerts === "yes"));
     }
     alertLabel();
+    setInterval(alertLabel, 15000);
+    addEventListener("storage", alertLabel);
     $("alerts").onclick = async () => {
-      if (localStorage.alerts === "yes") localStorage.alerts = "no";
-      else if (
-        "Notification" in window &&
-        "serviceWorker" in navigator &&
-        (await Notification.requestPermission()) === "granted"
-      )
-        localStorage.alerts = "yes";
-      else notice("Allow notifications in your browser settings.");
-      alertLabel();
+      const btn = $("alerts");
+      btn.disabled = true;
+      try {
+        if (Number(localStorage.pushUntil) > Date.now()) {
+          const reg = await navigator.serviceWorker.ready;
+          const sub = await reg.pushManager.getSubscription();
+          if (sub) {
+            await sub.unsubscribe();
+            if (localStorage.token)
+              await api("push",{endpoint:sub.endpoint,off:true}).catch(()=>{});
+          }
+          delete localStorage.pushUntil;
+          localStorage.alerts = "no";
+          return;
+        }
+        if (localStorage.alerts === "yes") {
+          localStorage.alerts = "no";
+          return;
+        }
+        if (!localStorage.token) return $("auth").showModal();
+        if (!("Notification" in window && "serviceWorker" in navigator))
+          return notice("This browser does not support alerts.");
+        if (!confirm("Get wicket notifications on this device for one hour, even after closing this tab or signing out? You can turn them off here."))
+          return;
+        if (await Notification.requestPermission() !== "granted")
+          return notice("Allow notifications in browser settings.");
+        const {key} = await api("push-key");
+        if (!key || !("PushManager" in window)) {
+          localStorage.alerts = "yes";
+          return notice("Only open-tab alerts are available. Turn them off here.");
+        }
+        const reg = await navigator.serviceWorker.ready;
+        let sub = await reg.pushManager.getSubscription();
+        const bytes = Uint8Array.from(atob(key.replace(/-/g,"+").replace(/_/g,"/")+"="), c=>c.charCodeAt(0));
+        if (sub && String(new Uint8Array(sub.options.applicationServerKey)) !== String(bytes)) {
+          await sub.unsubscribe();
+          sub = null;
+        }
+        sub ||= await reg.pushManager.subscribe({userVisibleOnly:true,applicationServerKey:bytes});
+        const result = await api("push",sub.toJSON());
+        localStorage.alerts = "no";
+        localStorage.pushUntil = result.expires * 1000;
+        notice("Wicket alerts enabled for one hour.");
+      } catch(e) {
+        notice(e.message || "Could not update alerts.");
+      } finally {
+        alertLabel();
+        btn.disabled = false;
+      }
     };
     function flash(b) {
       if (!["4", "6", "W"].includes(b.mark)) return;

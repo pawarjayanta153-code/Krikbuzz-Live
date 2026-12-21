@@ -1,4 +1,4 @@
-const cacheName = "krikbuzz-shell-5";
+const cacheName = "krikbuzz-shell-6";
 self.addEventListener("install", (e) =>
   e.waitUntil(
     caches
@@ -28,4 +28,19 @@ self.addEventListener("fetch", (e) => {
       }
     })(),
   );
+});
+
+self.addEventListener("push", event => {
+  if (!event.data) return;
+  const {seq,title,body} = event.data.json();
+  event.waitUntil(self.registration.showNotification(title, {
+    body, icon:"/icon.svg", tag:"wicket-"+seq, renotify:false
+  }));
+});
+self.addEventListener("notificationclick", event => {
+  event.notification.close();
+  event.waitUntil((async () => {
+    const tabs = await self.clients.matchAll({type:"window", includeUncontrolled:true});
+    return tabs.length ? tabs[0].focus() : self.clients.openWindow("/");
+  })());
 });

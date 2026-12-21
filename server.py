@@ -5,6 +5,7 @@ from aiohttp import web, ClientSession
 root = Path(__file__).parent
 from storage import q, initialize, IntegrityError, url, db
 initialize()
+import wicket_push
 teams = ["India", "Australia"]
 players = [
     "Gill Rohit Kohli Yadav Rahul Hardik Jadeja Patel Kuldeep Bumrah Siraj".split(),
@@ -126,6 +127,8 @@ def deliver(seed=False):
     state = s
     if not seed:
         broadcast(s)
+        if mark == "W" and wicket_push.public:
+            asyncio.create_task(wicket_push.notify(s.copy()))
         if s["done"]:
             asyncio.create_task(recap(s.copy()))
         if key and peers:
@@ -360,6 +363,8 @@ reply = web.json_response
 async def api(r):
     path = r.match_info["path"]
     if r.method == "GET":
+        if path == "matches/demo/push-key":
+            return reply(dict(key=wicket_push.public))
         if path == "matches/demo/recap":
             row=q("SELECT data FROM recaps ORDER BY seq DESC LIMIT 1").fetchone()
             return reply(json.loads(row[0]) if row else {})
@@ -454,6 +459,8 @@ async def api(r):
     if not path.startswith("matches/demo/") or path.count("/") != 2:
         raise web.HTTPNotFound()
     action = path.split("/")[-1]
+    if action == "push":
+        return reply(wicket_push.register(email,d))
     if action == "admin":
         if role != "admin":
             raise web.HTTPForbidden()

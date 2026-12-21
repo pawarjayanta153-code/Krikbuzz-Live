@@ -30,7 +30,7 @@ Stop the server with Ctrl+C. Extract the ZIP into the folder containing server.p
 
 - Load once online, allow the service worker to install, then reload offline. Only public score data and the app shell are cached. The displayed time is the last saved ball. Use HTTPS or loopback.
 - Voice uses browser speech recognition in English (India) and submits the transcript. The browser may use a remote speech service. Use typed questions if unsupported.
-- Wicket notifications require permission and an open match tab. Background Web Push and Redis are not implemented.
+- Signed-in fans can opt in to device-level wicket alerts for one hour. See DEPLOY.md for Web Push setup. Redis is not implemented.
 - The graph shows cumulative runs per over at each over end, including the current partial over. Profile totals and leaderboard span demo games.
 - At innings end three stored-data highlights appear. Groq can select three facts when connected and within quota. This is a selection task, not free-form generation. Commentary reuses model wording per outcome. The local limiter counts attempts, not tokens. If Groq is configured but unavailable, moderation may temporarily block chat submissions.
 
