@@ -109,6 +109,7 @@ def deliver(seed=False):
         line=f"{bowler} to {batter} — {result}.",
         timestamp=time.time(),
     )
+    s["line"] = compose(s, "ABC")
     q("begin")
     try:
         q("insert into balls values(?,?)", (s["seq"], json.dumps(s)))
@@ -238,23 +239,50 @@ phrase_lock = asyncio.Lock()
 intent_cache = {}
 
 
+def detail(s):
+    runs, balls = s["stats"][s["batter"]][:2]
+    if s["target"] and s["total"] >= s["target"]:
+        return "Target reached!"
+    if s["mark"] == "W":
+        return f"{s['batter']} departs for {runs} off {balls}."
+    if s["done"]:
+        return f"Innings complete at {s['total']}/{s['wickets']}."
+    if not s["legalBall"]:
+        return f"One extra, still {s['overs']} overs."
+    if s["legal"] % 6 == 0:
+        return f"End of over {s['over']}, {s['total']}/{s['wickets']}."
+    if s["target"]:
+        return f"{s['target'] - s['total']} needed from {120 - s['legal']} balls."
+    if s["mark"] in ("4", "6"):
+        return f"{s['batter']} moves to {runs} off {balls}."
+    return f"{s['overRuns']} in the over so far."
+
+
+# Only allow factual clauses. Groq composes an order for each outcome.
+def compose(s, order):
+    parts = {"A": f"{s['bowler']} to {s['batter']}",
+             "B": s["result"], "C": detail(s)}
+    first, second, last = (parts[k] for k in order)
+    return f"{first} — {second}. {last}"
+
+
 async def comment(s):
-    outcome = s["result"]
+    cache_key = "v2/" + s["result"]
     async with phrase_lock:
-        if outcome not in phrases:
-            phrase = await model(
-                "Write one short cricket commentary line for the supplied outcome. "
-                "Use BOWLER and BATTER literally for names. Include the exact outcome. "
-                "No invented details, scores, shots or fielding. No other text.",
-                outcome, commentary=True,
+        if phrases.get(cache_key) not in ("ABC", "BAC"):
+            order = await model(
+                "Arrange a cricket broadcast line. A is bowler to batter, B is outcome, "
+                "C is match context. Lead with B for dramatic events. Return only ABC or BAC.",
+                {"outcome": s["result"], "context": detail(s)}, commentary=True,
             )
-            if (not phrase or len(phrase) > 140 or "BOWLER" not in phrase
-                    or "BATTER" not in phrase or outcome.lower() not in phrase.lower()
-                    or re.findall(r"\d+", phrase) != re.findall(r"\d+", outcome)):
+            order = (order or "").strip()
+            if order not in ("ABC", "BAC"):
                 return
-            q("INSERT INTO groq_phrases VALUES (?,?) ON CONFLICT (outcome) DO UPDATE SET phrase=excluded.phrase", (outcome, phrase))
-            phrases[outcome] = phrase
-    line = phrases[outcome].replace("BOWLER", s["bowler"]).replace("BATTER", s["batter"])
+            q("INSERT INTO groq_phrases VALUES (?,?) ON CONFLICT (outcome) DO UPDATE SET phrase=excluded.phrase", (cache_key, order))
+            phrases[cache_key] = order
+    line = compose(s, phrases[cache_key])
+    if line == s["line"]:
+        return
     s["line"] = line
     q("update balls set data=? where seq=?", (json.dumps(s), s["seq"]))
     broadcast(dict(type="comment", seq=s["seq"], line=line))
