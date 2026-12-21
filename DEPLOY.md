@@ -10,7 +10,7 @@ Upload the extracted project files at the repository root. Keep match.db, .env, 
 4. Set GROQ_API_KEY as a secret in the hosting dashboard and MODEL to openai/gpt-oss-20b. Use a separate demo account. The hosted database starts empty. Verify login, a prediction, chat and AI responses. Quota limits can interrupt moderation and AI features.
 5. Run `py check_live.py https://YOUR-SERVICE.onrender.com` from Windows against your own deployment. Check all three timing lines for less than one second. Timing assumes synchronized clocks and includes connection setup for the first event. Repeat after warm-up. Confirm that a test login survives restart. Submit only the tested HTTPS URL.
 
-This release uses one Neon PostgreSQL database in production and one simulator. Redis scaling is not implemented. Commentary can reuse generated phrases. The external competition tests remain separate.
+This release uses one Neon PostgreSQL database in production and one simulator. Redis scaling is not implemented. Every ball has a local line. Groq can refine individual lines within quota. The external competition tests remain separate.
 
 ## Vercel public entry point
 Deploy the Python service first. If the host detects Node, explicitly select Python, use the build and start commands above. Then import the same public GitHub repository into Vercel with the root directory unchanged, Other framework, Node 22 or newer and Fluid compute enabled. Set BACKEND_URL to the Python service HTTPS origin without a path. Use a trusted backend that you control because it receives login data. Never point it to Vercel itself. No Groq secret is needed on Vercel. The build copies only four browser assets into public. The Node gateway serves REST and WebSocket traffic through Vercel rewrites.
@@ -23,3 +23,9 @@ Install requirements and run `py make_push_key.py | Set-Clipboard` once in Windo
 Run `py test_push.py` for an isolated signed request with mocked delivery. Test live in a normal HTTPS Chrome window after deployment. Sign in, turn alerts on, close the tab, and keep another device watching the match. Check the next wicket and tap the notification. Turn alerts off and confirm no notification on the next wicket. If the button shows Tab only, check backend settings and browser support.
 
 Subscriptions are per device, survive logout and expire in one hour. Expired entries are cleaned on registration or wicket processing. Devices can receive alerts while the app tab is closed if the browser and OS permit push and the match process is running. A sleeping server produces no wickets. The simulator can send frequent alerts. Delivery is best effort with a 45-second TTL.
+
+## Operational checks
+
+Deploy server.py and match_tools.py together. No schema change or new dependency is required. Keep the Render health check at /api/health. A free sleeping service cannot guarantee uninterrupted simulation. Use always-on compute when continuous availability is required. Verify the commit in Render and Vercel before running check_live.py.
+
+Optional server limits default to GROQ_RPM=8, GROQ_RPD=90, COMMENTARY_RPM=2 and COMMENTARY_RPD=14. Background limits apply to both commentary and recaps within the total budget. Confirm provider cost, request quotas and token limits before changing any value. One delivery every 2.5 seconds would require about 34,560 daily calls for individual remote generations around the clock, before questions, chat or recaps. Never put keys in the frontend.

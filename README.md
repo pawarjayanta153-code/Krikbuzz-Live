@@ -18,9 +18,9 @@ python manage_admin.py
 ## Walkthrough
 
 - A single asyncio ticker generates a delivery every 2.5 seconds. Wides add one run without advancing legal balls. Each game has two innings of up to 120 legal balls. Sequence numbers continue across games.
-- The database commits the ball snapshot and over points together. A unique key limits each account to one pick per game, innings and over. Predict over N+1 during over N. Rankings are cumulative.
+- The database commits the ball snapshot and over points together. A unique key limits each account to one pick per game, innings and over. Predict over N+1 during over N. The innings-ending delivery opens the short window for over 1 of the chase or next game. The first delivery, including a wide, locks that pick. Rankings are cumulative.
 - The browser remembers the last sequence number. The server registers a queue before replaying stored deliveries and sends queued events afterwards. At high traffic measure network bandwidth, memory per socket and slow consumers. Scaling needs a shared database, one simulator and cross-instance event distribution.
-- Set GROQ_API_KEY in the server environment to enable Groq. MODEL overrides openai/gpt-oss-20b. Ball commentary runs in the background. Questions select a predefined fact so numeric answers come from stored state. Chat text and questions go to Groq when enabled. Without a key, templates, limited question patterns and a basic word filter run locally. These fallbacks do not meet the full AI requirement.
+- Set GROQ_API_KEY in the server environment to enable Groq. MODEL overrides openai/gpt-oss-20b. Ball commentary runs in the background. Questions select a predefined fact so numeric answers come from stored state. Chat text and questions go to Groq when enabled. Without a key, local commentary, limited question patterns and a basic word filter run locally. These fallbacks do not meet the full AI requirement.
 - Production uses Neon PostgreSQL through DATABASE_URL in Render. Local development defaults to SQLite (match.db). Keep a single simulator and monitor storage growth. Render Free can sleep, pausing play and delaying the first request.
 - Tests use an isolated memory database. Repeat load testing on the deployed URL before submission.
 
@@ -32,9 +32,9 @@ Stop the server with Ctrl+C. Extract the ZIP into the folder containing server.p
 - Voice uses browser speech recognition in English (India) and submits the transcript. The browser may use a remote speech service. Use typed questions if unsupported.
 - Signed-in fans can opt in to device-level wicket alerts for one hour. See DEPLOY.md for Web Push setup. Redis is not implemented.
 - The graph shows cumulative runs per over at each over end, including the current partial over. Profile totals and leaderboard span demo games.
-- At innings end three stored-data highlights appear. Groq can select three facts when connected and within quota. This is a selection task, not free-form generation. Commentary reuses model wording per outcome. The local limiter counts attempts, not tokens. If Groq is configured but unavailable, moderation may temporarily block chat submissions.
+- At innings end three stored-data highlights appear. Groq can select three facts when connected and within quota. This is a selection task, not free-form generation. Local commentary uses a small outcome-conditioned bigram model on every delivery. When viewers are connected and quota allows, Groq selects a verified broadcast sentence for that delivery. The local limiter counts attempts, not tokens. If Groq is configured but unavailable, moderation may temporarily block chat submissions.
 
-## Phase 7 checks
+## Verification
 Run py test_contract.py and py test_app.py from the project folder on Windows. Both use an in-memory database without Groq credentials. The first drives the simulator manually and mocks model replies for moderation and Q&A. The second uses the timer and 50 local sockets. Verify provider behaviour and network latency separately after deployment. Sign out online to revoke the current bearer token.
 
 ## Advanced update
@@ -55,5 +55,28 @@ Local tests cover auth, score simulation, replay, fan-out, chat limits, simulate
 | Stage | Tool | Use and review |
 |---|---|---|
 | Development | ChatGPT and Codex | Generated and iterated on Python, interface, test cases, packaging and deployment instructions. Local contract tests and browser checks informed revisions. |
-| Runtime | Groq openai/gpt-oss-20b | Labels questions, proposes reusable commentary phrases, moderates messages and selects three stored highlights. Live scores and numeric answers come from the simulator. |
+| Runtime | Groq openai/gpt-oss-20b | Labels questions, selects a validated ball-specific sentence, moderates messages and selects three stored highlights. Live scores and numeric answers come from the simulator. |
 | Troubleshooting | ChatGPT and Codex | Diagnosed authentication, model availability and rate limits using redacted screenshots. Added cooldowns, caching and local fallbacks. |
+
+
+## Reliability and review
+
+- Login and signup share ten attempts per email per minute in one process. A semaphore bounds simultaneous scrypt computations. Use gateway-level throttling for larger deployments.
+- Each new ball carries a commentarySource field. The local model uses only short curated outcome phrases in match_tools.py. The server supplies all names and statistics. Groq selection runs after broadcast. Invalid output leaves the local line intact. A Groq call on every ball is not guaranteed.
+- A five-minute cache reuses explicit SAFE decisions for identical chat text. When configured moderation is unavailable, uncached free text returns 503. Exact quick reactions remain available. All sends count toward five attempts per ten seconds.
+- Score updates reconnect using the last sequence on gaps or a 15-second stall. The offline snapshot stores up to 350 public deliveries.
+- Codex assisted with the commentary model, reconnect handling, prediction windows, chat safeguards, accessibility and tests. Provider responses in unit tests are simulated. Review these changes and verify live behaviour on your own deployment.
+
+Run the following from the project directory. The first six commands use isolated storage. The final command checks a deployed server without creating an account or posting messages.
+
+```sh
+python test_contract.py
+python test_app.py
+python test_collision.py
+python test_commentary.py
+python test_push.py
+python test_round2.py
+python check_live.py https://krikbuzz-live-five.vercel.app
+```
+
+The live check compares 50 sockets across seven fresh deliveries. It then disconnects one socket for two deliveries and verifies replay over HTTP and WebSocket before the next ball. Synchronize the client clock before interpreting absolute latency. Browser rendering and cold starts require separate checks.

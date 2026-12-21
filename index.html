@@ -755,13 +755,13 @@
       border-radius: 12px;
       margin-bottom: 14px;
     }
-    #suggest {
+    #suggest, #reactions {
       display: flex;
       gap: 5px;
       flex-wrap: wrap;
       margin-bottom: 12px;
     }
-    #suggest button {
+    #suggest button, #reactions button {
       font-size: 12px;
       padding: 7px 9px;
     }
@@ -835,8 +835,8 @@
         <ellipse cx="530" cy="330" rx="320" ry="79" fill="#4a9945" />
       </svg>
       <div>
-        <b id="status">CONNECTING</b>　 India vs Australia
-        <div class="score" id="score">—</div>
+        <b id="status" role="status">CONNECTING</b>　 India vs Australia
+        <div class="score" id="score" aria-live="polite" aria-atomic="true">—</div>
         <div id="other"></div>
         <div id="detail">Loading match…</div>
         <div id="figures"></div>
@@ -859,11 +859,11 @@
     <div class="grid">
       <div>
         <section id="coverage">
-          <div class="tabs" id="tabs">
+          <div class="tabs" id="tabs" role="group" aria-label="Match views">
             <button class="active">Commentary</button><button>Scorecard</button
             ><button>Leaderboard</button>
           </div>
-          <div id="feed"></div>
+          <div id="feed" aria-label="Match coverage">Loading match…</div>
         </section>
         <section>
           <div class="row">
@@ -894,7 +894,10 @@
         </section>
         <section id="fans">
           <h2>Fan chat</h2>
-          <div id="messages"></div>
+          <div id="messages" role="log" aria-label="Fan chat"></div>
+          <div id="reactions" role="group" aria-label="Quick reactions">
+            <button>Great shot!</button><button>Well bowled!</button><button>What a match!</button>
+          </div>
           <form id="chat">
             <input
               placeholder="Join the conversation"
@@ -977,7 +980,8 @@
           $("login").textContent = "Sign in";
           $("auth").showModal();
         }
-        throw Error(await r.text());
+        const reason = await r.text();
+        throw Error(reason.length > 160 || !reason ? "Server unavailable. Please try again." : reason);
       }
       return r.json();
     }
@@ -1289,33 +1293,39 @@
           .filter((b) => b.over === s.over)
           .map(chip)
           .join("");
-      let pick = localStorage[pickKey(s)],
-        closed = s.done || s.over === 20;
+      const targetPick = predictionBase(s);
+      let pick = localStorage[pickKey(targetPick)],
+        closed = targetPick.over === 20;
       $("promptText").textContent = closed
         ? "Waiting for the next innings"
         : pick
           ? "Locked in • " + pick + " runs"
-          : "How many runs in over " + (s.over + 1) + "?";
+          : "How many runs in over " + (targetPick.over + 1) +
+            (s.done ? (targetPick.innings === 1 ? " of the next game" : " of the chase") : "") + "?";
       for (let b of $("choices").children) {
         b.disabled = closed || !!pick;
         b.classList.toggle("active", b.textContent === pick);
       }
-      $("feed").innerHTML =
-        tab === 0
-          ? current
-              .reverse()
-              .map(
-                (b) =>
-                  "<div class=row><small>" +
-                  b.overs +
-                  "</small>" +
-                  chip(b) +
-                  " " +
-                  esc(b.line) +
-                  "</div>",
-              )
-              .join("")
-          : tab === 1
+      Array.from($("tabs").children).forEach((button, i) =>
+        button.setAttribute("aria-pressed", String(tab === i)));
+      const feed = $("feed");
+      if (tab === 0) {
+        // Keep earlier rows and prepend only the deliveries since the last paint.
+        const first = Number(feed.firstElementChild?.dataset.seq);
+        const index = current.findIndex(b => b.seq === first);
+        if (index === -1) feed.replaceChildren();
+        for (const ball of current.slice(index + 1)) {
+          const row = document.createElement("div");
+          row.className = "row";
+          row.dataset.seq = ball.seq;
+          row.innerHTML = "<small>" + esc(ball.overs) + "</small>" + chip(ball) + " ";
+          row.append(document.createTextNode(ball.line));
+          feed.prepend(row);
+        }
+        while (feed.childElementCount > current.length) feed.lastElementChild.remove();
+        return;
+      }
+      feed.innerHTML = tab === 1
             ? [s.innings, ...(s.innings === 2 ? [1] : [])]
                 .map((i) =>
                   scorecard(
@@ -1337,6 +1347,10 @@
                 )
                 .join("") || "No predictions yet.";
     }
+    function predictionBase(s) {
+      if (!s.done) return s;
+      return {game:s.game + Number(s.innings === 2), innings:3 - s.innings, over:0};
+    }
     function pickKey(s) {
       return [localStorage.token?.slice(0, 8), s.game, s.innings, s.over].join(
         "-",
@@ -1344,8 +1358,10 @@
     }
     $("choices").onclick = async (e) => {
       if (e.target.tagName !== "BUTTON") return;
-      let s = balls.at(-1);
+      if (!balls.length) return;
+      let s = predictionBase(balls.at(-1));
       let a = await api("predictions", {
+        game: s.game,
         innings: s.innings,
         over: s.over + 1,
         bucket: e.target.textContent,
@@ -1377,6 +1393,9 @@
       while (el.children.length > 100) el.firstElementChild.remove();
       el.scrollTop = el.scrollHeight;
     }
+    $("reactions").onclick = async (e) => {
+      if (e.target.tagName === "BUTTON") await api("chat", {text: e.target.textContent});
+    };
     for (let id of ["chat", "ask"])
       $(id).onsubmit = async (e) => {
         e.preventDefault();
@@ -1408,11 +1427,19 @@
           "/ws?matchId=demo&since=" +
           (balls.at(-1)?.seq || 0),
       );
+      let idle;
+      function watch() {
+        clearTimeout(idle);
+        idle = setTimeout(() => ws.close(), 15000);
+      }
+      watch();
       ws.onopen = () => {
+        watch();
         document.body.classList.remove("offline");
         $("status").textContent = "● LIVE";
       };
       ws.onclose = () => {
+        clearTimeout(idle);
         offline();
         retry(connect);
       };
@@ -1421,7 +1448,12 @@
         if (b.type === "recap") return summary(b);
         if (b.type === "chat") return message(b);
         if (b.type === "ball") {
+          watch();
           if (b.seq <= (balls.at(-1)?.seq || 0)) return;
+          if (balls.length && b.seq !== balls.at(-1).seq + 1) {
+            ws.close();
+            return;
+          }
           failures = 0;
           balls.push(b);
           if (Date.now() - b.timestamp * 1000 < 3000) flash(b);
@@ -1431,13 +1463,14 @@
             replayTimer ??= setTimeout(refreshScore, 80);
           else refreshScore();
           return;
-        } else {
+        } else if (b.type === "comment" && Number.isInteger(b.seq)) {
           let old = balls.find((x) => x.seq === b.seq);
           if (!old || !b.line || old.line === b.line) return;
           old.line = b.line;
-          if (tab !== 0 || replayTimer !== undefined) return;
+          old.commentarySource = b.commentarySource;
+          const row = $("feed").querySelector('[data-seq="' + b.seq + '"]');
+          if (row) row.lastChild.textContent = b.line;
         }
-        render();
       };
     }
     async function boot() {
@@ -1449,12 +1482,13 @@
         api("recap")
           .then(summary)
           .catch(() => {});
-        let list = (await api("chat")).messages;
-        $("messages").textContent = "Start the conversation.";
-        list.forEach(message);
+        const list = await api("chat").then(r => r.messages).catch(() => null);
+        $("messages").textContent = list ? "Start the conversation." : "Chat history unavailable.";
+        list?.forEach(message);
         connect();
       } catch {
         offline();
+        if (!balls.length) $("feed").textContent = "Waiting for the match server. Retrying automatically…";
         retry(boot);
       }
     }

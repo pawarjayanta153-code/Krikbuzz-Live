@@ -1,3 +1,4 @@
+"""Every outcome, including fallback and late AI responses."""
 import asyncio, os
 from unittest.mock import patch, AsyncMock
 os.environ["DB"] = ":memory:"
@@ -8,14 +9,28 @@ async def test():
     for mark in "+014623W":
         with patch.object(s.random, "choice", return_value=mark):
             s.deliver(True)
-        ball = s.state.copy()
-        assert ball["result"] in ball["line"] and s.detail(ball) in ball["line"]
-        for reply in ["", "SIX 999", "BAC"]:
+        ball = s.deepcopy(s.state)
+        assert s.local_phrase(ball) in ball["line"] and s.detail(ball) in ball["line"]
+        original = ball["line"]
+        valid = s.compose(ball, "BAC", s.CORPUS[mark][0])
+        for reply in ["", "SIX 999", valid]:
             with patch.object(s, "model", AsyncMock(return_value=reply)):
                 await s.comment(ball)
-            assert "999" not in ball["line"]
-            assert ball["line"] == s.compose(ball, "BAC" if reply == "BAC" else "ABC")
+            assert ball["line"] == (valid if reply == valid else original)
+            assert s.history(ball["seq"]-1)[0]["line"] == ball["line"]
     assert "Target reached" in s.detail(dict(ball, target=1))
-    print("PASS all outcomes, quota fallback, invalid output and target")
+    gate = asyncio.Event()
+    async def slow(prompt, data, **kwargs):
+        await gate.wait()
+        return data["lines"][0]
+    with patch.object(s, "model", slow):
+        task = asyncio.create_task(s.comment(ball))
+        await asyncio.sleep(0)
+        s.deliver(True)
+        newest = s.deepcopy(s.state)
+        gate.set()
+        await task
+        assert s.state == newest
+    print("PASS all outcomes, quota fallback, invalid output, late responses and target")
 
 asyncio.run(test())
