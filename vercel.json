@@ -1,0 +1,9 @@
+{
+ "framework":null,
+ "buildCommand":"npm run build",
+ "outputDirectory":"public",
+ "rewrites":[
+ {"source":"/ws","destination":"/api/gateway"},
+ {"source":"/api/:rest*","destination":"/api/gateway?route=:rest*"}
+ ]
+}

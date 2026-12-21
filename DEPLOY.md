@@ -1,0 +1,18 @@
+# Krikbuzz Live deployment
+
+Upload the extracted project files at the repository root. Keep match.db, .env, keys and personal files out of Git. Use a public repository created after 21 Dec 00:00 IST. Commit real changes across five days. Never backdate commits.
+
+## Python web service (Render example)
+
+1. Connect the repository as a Web Service with Python 3.12 or 3.13. Use a single always-on instance with HTTPS and WebSocket support. Check costs before choosing a plan. Sleeping services interrupt the demo.
+2. Build with `python -m pip install -r requirements.txt`. Start with `python server.py`. Use `/api/health` for health checks. The host provides PORT.
+3. Mount a persistent disk at `/var/data` and set DB to `/var/data/match.db`. Without a disk, leave DB unset for a temporary demo only. Data can disappear on redeploy. Never mount over the source folder.
+4. Set GROQ_API_KEY as a secret in the hosting dashboard and MODEL to openai/gpt-oss-20b. Use a separate demo account. The hosted database starts empty. Verify login, a prediction, chat and AI responses. Quota limits can interrupt moderation and AI features.
+5. Run `py check_live.py https://YOUR-SERVICE.onrender.com` from Windows against your own deployment. Check all three timing lines for less than one second. Timing assumes synchronized clocks and includes connection setup for the first event. Repeat after warm-up. Confirm that a test login survives restart. Submit only the tested HTTPS URL.
+
+This release uses one SQLite database and one simulator. Redis scaling and closed-tab Web Push are not implemented. Commentary can reuse generated phrases. The external competition tests remain separate.
+
+## Vercel public entry point
+Deploy the Python service first. If the host detects Node, explicitly select Python, use the build and start commands above. Then import the same public GitHub repository into Vercel with the root directory unchanged, Other framework, Node 22 or newer and Fluid compute enabled. Set BACKEND_URL to the Python service HTTPS origin without a path. Use a trusted backend that you control because it receives login data. Never point it to Vercel itself. No Groq secret is needed on Vercel. The build copies only four browser assets into public. The Node gateway serves REST and WebSocket traffic through Vercel rewrites.
+
+Test the production URL in incognito without deployment protection. Run py check_live.py https://YOUR-PROJECT.vercel.app and check /api/health plus signup, login, moderation, predictions and replay. If the WebSocket upgrade fails, inspect Vercel routing and function logs before submitting. Keep both services running until 31 Jan and monitor storage, connection usage and Groq quotas. Public deployment and platform routing remain unverified.
