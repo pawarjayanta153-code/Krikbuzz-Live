@@ -1,15 +1,16 @@
 """Local-only administrator role management for an existing verified account."""
-import os, sqlite3
+from storage import db, q, url, path
 from pathlib import Path
-path = Path(os.getenv("DB",Path(__file__).with_name("match.db")))
-if not path.is_file():
-    raise SystemExit("Start the app and register your account first.")
+if not url and not Path(path).is_file():
+    raise SystemExit("Start server first")
 email = input("Your existing account email: ").strip().lower()
 role = input("Type admin to grant or fan to revoke: ").strip()
 if role not in ("admin","fan"):
     raise SystemExit("No change")
-with sqlite3.connect(path) as db:
-    if db.execute("UPDATE users SET role=? WHERE email=?", (role,email)).rowcount != 1:
+with db:
+    q("BEGIN")
+    if q("UPDATE users SET role=? WHERE email=?", (role,email)).rowcount != 1:
         raise SystemExit("Account not found")
-    db.execute("DELETE FROM sessions WHERE email=?", (email,))
+    q("DELETE FROM sessions WHERE email=?", (email,))
+    q("COMMIT")
 print("Role changed. Sign in again.")

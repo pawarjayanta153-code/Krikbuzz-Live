@@ -3,16 +3,8 @@ from pathlib import Path
 from aiohttp import web, ClientSession
 
 root = Path(__file__).parent
-db = sqlite3.connect(os.getenv("DB", root / "match.db"), isolation_level=None)
-q = db.execute
-db.executescript("""
-pragma journal_mode=WAL;
-create table if not exists users(email text primary key,name,password,role);
-create table if not exists sessions(token text primary key,email,expiry);
-create table if not exists balls(seq integer primary key,data);
-create table if not exists bets(game,innings,over,email,bucket,points default 0,primary key(game,innings,over,email));
-create table if not exists chat(name,text);
-""")
+from storage import q, initialize, IntegrityError, url, db
+initialize()
 teams = ["India", "Australia"]
 players = [
     "Gill Rohit Kohli Yadav Rahul Hardik Jadeja Patel Kuldeep Bumrah Siraj".split(),
@@ -118,14 +110,18 @@ def deliver(seed=False):
         timestamp=time.time(),
     )
     q("begin")
-    q("insert into balls values(?,?)", (s["seq"], json.dumps(s)))
-    if end or s["done"]:
-        for b in buckets:
-            q(
-                "update bets set points=? where game=? and innings=? and over=? and bucket=?",
-                (points(s["overRuns"], b), s["game"], i + 1, over, b),
-            )
-    q("commit")
+    try:
+        q("insert into balls values(?,?)", (s["seq"], json.dumps(s)))
+        if end or s["done"]:
+            for b in buckets:
+                q(
+                    "update bets set points=? where game=? and innings=? and \"over\"=? and bucket=?",
+                    (points(s["overRuns"], b), s["game"], i + 1, over, b),
+                )
+        q("commit")
+    except Exception:
+        db.rollback()
+        raise
     state = s
     if not seed:
         broadcast(s)
@@ -141,9 +137,9 @@ backoff = 30
 pause_reason = ""
 
 
-q("CREATE TABLE IF NOT EXISTS groq_calls (at REAL, commentary INTEGER)")
+q("CREATE TABLE IF NOT EXISTS groq_calls (at DOUBLE PRECISION, commentary INTEGER)")
 q("CREATE TABLE IF NOT EXISTS groq_phrases (outcome TEXT PRIMARY KEY, phrase TEXT)")
-q("CREATE TABLE IF NOT EXISTS groq_pause (id INTEGER PRIMARY KEY, until_time REAL)")
+q("CREATE TABLE IF NOT EXISTS groq_pause (id INTEGER PRIMARY KEY, until_time DOUBLE PRECISION)")
 
 
 def reserve_call(commentary=False):
@@ -220,7 +216,7 @@ async def model(prompt, data, diagnostics=None, *, commentary=False):
                         except ValueError:
                             delay = backoff
                         delay = max(delay, backoff)
-                        q("INSERT OR REPLACE INTO groq_pause VALUES (1,?)", (time.time()+delay,))
+                        q("INSERT INTO groq_pause VALUES (1,?) ON CONFLICT (id) DO UPDATE SET until_time=excluded.until_time", (time.time()+delay,))
                         backoff = min(900, backoff * 2)
                         retry_at = max(retry_at, time.monotonic() + delay)
                         print(f"Groq {res.status}, pausing for {delay:.0f}s")
@@ -256,7 +252,7 @@ async def comment(s):
                     or "BATTER" not in phrase or outcome.lower() not in phrase.lower()
                     or re.findall(r"\d+", phrase) != re.findall(r"\d+", outcome)):
                 return
-            q("INSERT OR REPLACE INTO groq_phrases VALUES (?,?)", (outcome, phrase))
+            q("INSERT INTO groq_phrases VALUES (?,?) ON CONFLICT (outcome) DO UPDATE SET phrase=excluded.phrase", (outcome, phrase))
             phrases[outcome] = phrase
     line = phrases[outcome].replace("BOWLER", s["bowler"]).replace("BATTER", s["batter"])
     s["line"] = line
@@ -280,7 +276,7 @@ async def recap(s):
     event = dict(type="recap",seq=s["seq"],title=f"{teams[s['innings']-1]} {s['total']}/{s['wickets']} · {s['overs']} overs")
     def save(indices,source):
         event.update(lines=[facts[i] for i in indices],source=source)
-        q("INSERT OR REPLACE INTO recaps VALUES (?,?)",(s["seq"],json.dumps(event)))
+        q("INSERT INTO recaps VALUES (?,?) ON CONFLICT (seq) DO UPDATE SET data=excluded.data",(s["seq"],json.dumps(event)))
         broadcast(event)
     save([0,1,2],"Match highlights")
     if key and peers:
@@ -351,7 +347,7 @@ async def api(r):
                     leaderboard=[
                         dict(name=n, points=p)
                         for n, p in q(
-                            "select name,sum(points) from bets join users using(email) group by email order by 2 desc limit 50"
+                            "select name,sum(points) from bets join users using(email) group by email,name order by 2 desc limit 50"
                         )
                     ]
                 )
@@ -361,7 +357,7 @@ async def api(r):
                 dict(
                     messages=[
                         dict(name=n, text=t)
-                        for n, t in q("select * from chat order by rowid desc limit 40")
+                        for n, t in q("select name,text from chat order by rowid desc limit 40")
                     ][::-1]
                 )
             )
@@ -448,7 +444,7 @@ async def api(r):
         if state["done"] or i != state["innings"] or o != state["over"] + 1 or o > 20:
             raise web.HTTPConflict(text="Prediction window closed")
         q(
-            "insert into bets(game,innings,over,email,bucket) values(?,?,?,?,?)",
+            "insert into bets(game,innings,\"over\",email,bucket) values(?,?,?,?,?)",
             (state["game"], i, o, email, b),
         )
         return reply(dict(bucket=b, over=o))
@@ -476,7 +472,7 @@ async def api(r):
             raise web.HTTPUnprocessableEntity(text="Please keep chat respectful")
         if key and verdict != "SAFE":
             raise web.HTTPServiceUnavailable(text="Moderation unavailable")
-        q("insert into chat values(?,?)", (name, text))
+        q("insert into chat(name,text) values(?,?)", (name, text))
         event = dict(type="chat", name=name, text=text)
         broadcast(event)
         return reply(event)
@@ -578,7 +574,7 @@ limits = {}
 async def errors(r, handler):
     try:
         return await handler(r)
-    except sqlite3.IntegrityError:
+    except IntegrityError:
         raise web.HTTPConflict(text="Already submitted")
     except (ValueError, KeyError, TypeError, AttributeError):
         raise web.HTTPBadRequest()
@@ -592,7 +588,16 @@ async def ticker(app):
     async def loop():
         while True:
             await asyncio.sleep(2.5)
-            deliver()
+            try:
+                deliver()
+            except Exception:
+                if not url:
+                    raise
+                # Restart from the last committed ball after a lost DB connection
+                # or a collision during Render deployment overlap.
+                import logging
+                logging.exception("Ticker stopped, restarting service")
+                os._exit(1)
 
     task = asyncio.create_task(loop())
     yield
