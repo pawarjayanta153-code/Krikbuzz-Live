@@ -1,3 +1,4 @@
+from copy import deepcopy
 import asyncio, os, json, sqlite3, random, secrets, hashlib, time, re
 from pathlib import Path
 from aiohttp import web, ClientSession
@@ -52,7 +53,8 @@ def points(actual, pick):
 
 def deliver(seed=False):
     global state
-    s = state
+    # Keep the last committed score intact until our insert wins.
+    s = deepcopy(state)
     if s["done"]:
         s = (
             start(s["game"], 2, s["total"] + 1)
@@ -113,7 +115,22 @@ def deliver(seed=False):
     s["line"] = compose(s, "ABC")
     q("begin")
     try:
-        q("insert into balls values(?,?)", (s["seq"], json.dumps(s)))
+        inserted = q(
+            "insert into balls(seq,data) values(?,?) on conflict(seq) do nothing",
+            (s["seq"], json.dumps(s)),
+        ).rowcount
+        if inserted == 0:
+            # Another process committed first during a rolling deployment.
+            # Use its actual results, including any further missed deliveries.
+            missed = history(state.get("seq", 0))
+            if not missed:
+                raise RuntimeError("Conflicting delivery missing from history")
+            q("commit")
+            state = missed[-1]
+            if not seed:
+                for event in missed:
+                    broadcast(event)
+            return False
         if end or s["done"]:
             for b in buckets:
                 q(
@@ -133,6 +150,7 @@ def deliver(seed=False):
             asyncio.create_task(recap(s.copy()))
         if key and peers:
             asyncio.create_task(comment(s.copy()))
+    return True
 
 
 key = os.getenv("GROQ_API_KEY", "").strip()
@@ -470,7 +488,8 @@ async def api(r):
     if action == "simulate":
         if role != "admin":
             raise web.HTTPForbidden()
-        deliver()
+        if not deliver() and not deliver():
+            raise web.HTTPConflict(text="Match advanced, retry simulation")
         return reply(state)
     if action == "predictions":
         i, o, b = d["innings"], d["over"], d["bucket"]
@@ -618,7 +637,8 @@ async def errors(r, handler):
 async def ticker(app):
     if not last:
         for _ in range(47):
-            deliver(True)
+            if not deliver(True):
+                break
 
     async def loop():
         while True:
@@ -629,7 +649,7 @@ async def ticker(app):
                 if not url:
                     raise
                 # Restart from the last committed ball after a lost DB connection
-                # or a collision during Render deployment overlap.
+                # or another unexpected database failure.
                 import logging
                 logging.exception("Ticker stopped, restarting service")
                 os._exit(1)
