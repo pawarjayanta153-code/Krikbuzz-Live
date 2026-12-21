@@ -1374,6 +1374,7 @@
         "beforeend",
         "<p><b>" + esc(m.name) + "</b>　" + esc(m.text) + "</p>",
       );
+      while (el.children.length > 100) el.firstElementChild.remove();
       el.scrollTop = el.scrollHeight;
     }
     for (let id of ["chat", "ask"])
@@ -1388,6 +1389,18 @@
             a.answer + " · " + (a.source || "Match data");
         input.value = "";
       };
+    let failures = 0, replayTimer;
+    function retry(fn) {
+      const delay = Math.min(15000, 800 * 2 ** Math.min(failures++, 5));
+      setTimeout(fn, delay * (0.75 + Math.random() / 2));
+    }
+    function refreshScore() {
+      clearTimeout(replayTimer);
+      replayTimer = undefined;
+      render();
+      save();
+      if (tab === 2) leaders();
+    }
     function connect() {
       let ws = new WebSocket(
         (location.protocol === "https:" ? "wss://" : "ws://") +
@@ -1401,7 +1414,7 @@
       };
       ws.onclose = () => {
         offline();
-        setTimeout(connect, 1000);
+        retry(connect);
       };
       ws.onmessage = (e) => {
         let b = JSON.parse(e.data);
@@ -1409,14 +1422,20 @@
         if (b.type === "chat") return message(b);
         if (b.type === "ball") {
           if (b.seq <= (balls.at(-1)?.seq || 0)) return;
+          failures = 0;
           balls.push(b);
           if (Date.now() - b.timestamp * 1000 < 3000) flash(b);
           if (balls.length > 350) balls.shift();
-          save();
-          if (tab === 2) leaders();
+          // Keep all deliveries in sequence but batch costly work during catch-up.
+          if (Date.now() - b.timestamp * 1000 > 3000)
+            replayTimer ??= setTimeout(refreshScore, 80);
+          else refreshScore();
+          return;
         } else {
           let old = balls.find((x) => x.seq === b.seq);
-          if (old) old.line = b.line;
+          if (!old || !b.line || old.line === b.line) return;
+          old.line = b.line;
+          if (tab !== 0 || replayTimer !== undefined) return;
         }
         render();
       };
@@ -1435,7 +1454,8 @@
         list.forEach(message);
         connect();
       } catch {
-        setTimeout(boot, 2000);
+        offline();
+        retry(boot);
       }
     }
     const speech = window.SpeechRecognition || window.webkitSpeechRecognition;
@@ -1675,7 +1695,10 @@
     }
     function save() {
       try {
+        const seq = balls.at(-1)?.seq;
+        if (!seq || Number(localStorage.snapshotSeq) === seq) return;
         localStorage.scoreSnapshot = JSON.stringify(balls);
+        localStorage.snapshotSeq = String(seq);
       } catch {}
     }
     function offline() {
