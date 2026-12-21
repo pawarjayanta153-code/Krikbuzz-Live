@@ -6,7 +6,7 @@ flowchart LR
  Browser -->|REST and WSS| Gateway[Vercel Node gateway]
  Gateway -->|HTTPS and WSS| App[Single aiohttp process]
  Ticker[2.5 second ticker] --> App
- App --> SQLite[(SQLite WAL on persistent disk)]
+ App --> PG[(Neon PostgreSQL)]
  App -->|commentary, moderation, question labels, highlights| Groq
  App -->|ordered queues| Gateway
 ```
@@ -17,6 +17,7 @@ Users have a unique email, salted scrypt digest and server-side role. Sessions m
 After commit the server broadcasts to per-connection queues. A reconnect registers its queue, snapshots the last sequence and sends replay through that boundary before draining live messages. Slow clients disconnect and replay. Vercel functions can time out. The browser reconnects with since. The Python process owns the match clock independently.
 
 ## Trade-offs
-One writer simplifies ordering. SQLite growth, socket count, gateway duration and fan-out bandwidth limit scale. At 100,000 viewers use a single elected producer, shared durable event storage and Redis pub/sub across gateways, preserving replay from storage. Redis is a proposed extension. Client offline mode caches the app shell and a recent public score snapshot. No credentials are embedded in the build.
+Production uses a single synchronous psycopg connection. Network stalls can delay the event loop. The ticker resumes from the latest committed ball on restart. Without DATABASE_URL the local store uses SQLite WAL. A sleeping Render instance pauses simulation. An always-on host and async database access would reduce these risks.
+One writer simplifies ordering. Database growth, socket count, gateway duration and fan-out bandwidth limit scale. At 100,000 viewers use a single elected producer, shared durable event storage and Redis pub/sub across gateways, preserving replay from storage. Redis is a proposed extension. Client offline mode caches the app shell and a recent public score snapshot. No credentials are embedded in the build.
 
 The question classifier selects a server-calculated fact. Unknown labels trigger a refusal. Model calls can fail or hit quota. Commentary starts with an immediate local line and may receive reused AI wording. A fresh LLM call per ball is not guaranteed. Moderation fails closed on configured provider errors.

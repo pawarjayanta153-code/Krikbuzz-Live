@@ -1,4 +1,5 @@
 # Krikbuzz Live
+[Live match centre](https://krikbuzz-live-five.vercel.app/) · Public simulated T20 match with id `demo`.
 
 Use Python 3.11+ in a virtual environment.
 
@@ -11,16 +12,16 @@ python server.py
 Open http://localhost:8080. The scoreboard is public. Create a fan account for predictions, chat and questions. Sessions last 24 hours. To promote a trusted local account, run the following in the app directory with the default database.
 
 ```sh
-python -c "import sqlite3; db=sqlite3.connect('match.db'); db.execute('UPDATE users SET role=? WHERE email=?',('admin',input('Account email: ').lower())); db.commit()"
+python manage_admin.py
 ```
 
 ## Walkthrough
 
 - A single asyncio ticker generates a delivery every 2.5 seconds. Wides add one run without advancing legal balls. Each game has two innings of up to 120 legal balls. Sequence numbers continue across games.
-- SQLite commits the ball snapshot and over points together. A unique key limits each account to one pick per game, innings and over. Predict over N+1 during over N. Rankings are cumulative.
+- The database commits the ball snapshot and over points together. A unique key limits each account to one pick per game, innings and over. Predict over N+1 during over N. Rankings are cumulative.
 - The browser remembers the last sequence number. The server registers a queue before replaying stored deliveries and sends queued events afterwards. At high traffic measure network bandwidth, memory per socket and slow consumers. Scaling needs a shared database, one simulator and cross-instance event distribution.
 - Set GROQ_API_KEY in the server environment to enable Groq. MODEL overrides openai/gpt-oss-20b. Ball commentary runs in the background. Questions select a predefined fact so numeric answers come from stored state. Chat text and questions go to Groq when enabled. Without a key, templates, limited question patterns and a basic word filter run locally. These fallbacks do not meet the full AI requirement.
-- Deploy one always-on process with WebSocket support, HTTPS and persistent writable storage. Set PORT and DB (database file path) as needed. Monitor disk growth as historical balls are retained. Do not publish the database or credentials.
+- Production uses Neon PostgreSQL through DATABASE_URL in Render. Local development defaults to SQLite (match.db). Keep a single simulator and monitor storage growth. Render Free can sleep, pausing play and delaying the first request.
 - Tests use an isolated memory database. Repeat load testing on the deployed URL before submission.
 
 ## Phase 5 on Windows
