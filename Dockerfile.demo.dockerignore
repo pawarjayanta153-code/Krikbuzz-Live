@@ -1,0 +1,16 @@
+*
+!api/
+!api/gateway.js
+!server.py
+!storage.py
+!wicket_push.py
+!live_bus.py
+!match_ai.py
+!match_tools.py
+!index.html
+!sw.js
+!icon.svg
+!manifest.webmanifest
+!requirements.txt
+!package.json
+!package-lock.json

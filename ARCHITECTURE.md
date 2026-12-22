@@ -7,7 +7,12 @@ flowchart LR
  Gateway -->|HTTPS and WSS| App[Single aiohttp process]
  Ticker[2.5 second ticker] --> App
  App --> PG[(Neon PostgreSQL)]
- App -->|commentary, moderation, question labels, highlights| Groq
+ App -->|AI within budget| Groq
+ App -->|optional local inference| Ollama
+ App -->|ordered events| Redis
+ Redis -->|Pub/Sub| Relay[Read-only WebSocket relay]
+ Relay -->|history| PG
+ Relay -->|optional WSS route| Gateway
  App -->|ordered queues| Gateway
 ```
 
@@ -18,12 +23,19 @@ After commit the server broadcasts to per-connection queues. A reconnect registe
 
 ## Trade-offs
 Production uses a single synchronous psycopg connection. Network stalls can delay the event loop. The ticker resumes from the latest committed ball on restart. Without DATABASE_URL the local store uses SQLite WAL. A sleeping Render instance pauses simulation. An always-on host and async database access would reduce these risks.
-One writer simplifies ordering. Database growth, socket count, gateway duration and fan-out bandwidth limit scale. At 100,000 viewers use a single elected producer, shared durable event storage and Redis pub/sub across gateways, preserving replay from storage. Redis is a proposed extension. Client offline mode caches the app shell and a recent public score snapshot. No credentials are embedded in the build.
+One writer simplifies ordering. Database growth, socket count, gateway duration and fan-out bandwidth limit scale. At 100,000 viewers use a single elected producer, shared durable event storage and Redis pub/sub across gateways, preserving replay from storage. Redis fan-out is optional and needs an enabled relay. Client offline mode caches the app shell and a recent public score snapshot. No credentials are embedded in the build.
 
-The question classifier selects a server-calculated fact. Unknown labels trigger a refusal. Model calls can fail or hit quota. A small bigram model trained on curated outcome phrases supplies the immediate line. Groq can select an exact verified sentence in a background task. Invalid replies are discarded. A fresh LLM call per ball is not guaranteed. Uncached free text fails closed on configured provider errors. Allowlisted reactions remain available.
+The question classifier selects a server-calculated fact. Unknown labels trigger a refusal. Model calls can fail or hit quota. A small bigram model trained on curated outcome phrases supplies the immediate line. An optional Ollama model or Groq generates a constrained phrase, ordering and context plan in the background. Invalid replies are discarded. A fresh LLM call per ball is not guaranteed. Uncached free text fails closed on configured provider errors. Allowlisted reactions remain available.
 
 ## Recovery and consistency
 
 A simulator builds a candidate from a deep copy. A unique sequence key decides which concurrent writer commits. A losing process replays the winning rows in order without re-awarding points or issuing duplicate push alerts. This protects short deployment overlaps. Run only one long-lived simulator.
 
 During a PostgreSQL connection failure the ticker reconnects with bounded backoff and reconciles committed deliveries before resuming. The health endpoint returns 503 during recovery. The service still needs a working database at startup. Unexpected application failures can trigger a platform restart. Session tokens remain in browser storage and should be protected from script injection.
+
+
+## Distributed delivery
+
+The gateway sends all API traffic to the primary. With WS_RELAY_URL configured, each new socket has a 50% chance of using the relay. The primary commits balls, queues local events and publishes the same public payloads through one bounded Redis queue. This keeps Redis I/O out of the scoring path. Only the primary performs moderation, prediction writes, notifications and simulation.
+
+The relay subscribes before reading history. It discards old sequences and repairs gaps from the shared database. On Redis interruption it closes clients and retries. A gateway facing a failed relay reconnects to the primary using the last forwarded sequence. The browser also checks sequence gaps, reconnects and ignores duplicates. Pub/Sub is ephemeral. Live chat updates can be missed during outages and recent chat can be reloaded via the API. Only deliveries have durable sequence replay. Relay viewers are not included in the primary admin connection count. This topology scales socket delivery but has no automatic primary election. In-memory auth and chat throttles reset at primary restart.

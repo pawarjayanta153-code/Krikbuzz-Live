@@ -1,0 +1,64 @@
+# Isolated local demo. No production credentials or public service ports.
+name: krikbuzz-demo
+x-app: &app
+  build: {context: ., dockerfile: Dockerfile.demo, target: service}
+  restart: unless-stopped
+  healthcheck:
+    test: ["CMD","python","-c","import urllib.request; urllib.request.urlopen('http://localhost:8080/api/health',timeout=4)"]
+    interval: 5s
+    timeout: 5s
+    retries: 12
+x-common: &common
+  DATABASE_URL: postgresql://demo:demo@db:5432/demo
+  REDIS_URL: redis://cache:6379/0
+services:
+  db:
+    restart: unless-stopped
+    image: postgres:16-alpine
+    environment: {POSTGRES_USER: demo, POSTGRES_PASSWORD: demo, POSTGRES_DB: demo}
+    volumes: ["data:/var/lib/postgresql/data"]
+    healthcheck:
+      test: ["CMD","pg_isready","-U","demo"]
+      interval: 3s
+      retries: 20
+  cache:
+    restart: unless-stopped
+    image: redis:7-alpine
+  primary:
+    <<: *app
+    environment:
+      <<: *common
+      MATCH_ROLE: primary
+      OLLAMA_URL: ${DEMO_OLLAMA_URL:-}
+      OLLAMA_MODEL: ${DEMO_OLLAMA_MODEL:-qwen2.5:0.5b}
+    depends_on:
+      db: {condition: service_healthy}
+      cache: {condition: service_started}
+  relay:
+    <<: *app
+    environment:
+      <<: *common
+      MATCH_ROLE: relay
+    depends_on:
+      primary: {condition: service_healthy}
+  gateway:
+    restart: unless-stopped
+    build: {context: ., dockerfile: Dockerfile.demo, target: gateway}
+    environment: {BACKEND_URL: "http://primary:8080", WS_RELAY_URL: "http://relay:8080"}
+    ports: ["127.0.0.1:8090:8080"]
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8080/api/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+    depends_on:
+      primary: {condition: service_healthy}
+      relay: {condition: service_healthy}
+  ollama:
+    restart: unless-stopped
+    image: ollama/ollama:latest
+    profiles: ["ai"]
+    volumes: ["models:/root/.ollama"]
+volumes:
+  data:
+  models:

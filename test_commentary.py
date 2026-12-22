@@ -1,8 +1,9 @@
 """Every outcome, including fallback and late AI responses."""
-import asyncio, os
+import asyncio, os, json
 from unittest.mock import patch, AsyncMock
 os.environ["DB"] = ":memory:"
 os.environ.pop("GROQ_API_KEY", None)
+os.environ.pop("OLLAMA_URL", None)
 import server as s
 
 async def test():
@@ -13,16 +14,17 @@ async def test():
         assert s.local_phrase(ball) in ball["line"] and s.detail(ball) in ball["line"]
         original = ball["line"]
         valid = s.compose(ball, "BAC", s.CORPUS[mark][0])
-        for reply in ["", "SIX 999", valid]:
+        good = json.dumps(dict(order="BAC", phrase=s.CORPUS[mark][0], context="detail"))
+        for reply in ["", "SIX 999", good.replace("detail","999"), good]:
             with patch.object(s, "model", AsyncMock(return_value=reply)):
                 await s.comment(ball)
-            assert ball["line"] == (valid if reply == valid else original)
+            assert ball["line"] == (valid if reply == good else original)
             assert s.history(ball["seq"]-1)[0]["line"] == ball["line"]
     assert "Target reached" in s.detail(dict(ball, target=1))
     gate = asyncio.Event()
     async def slow(prompt, data, **kwargs):
         await gate.wait()
-        return data["lines"][0]
+        return good
     with patch.object(s, "model", slow):
         task = asyncio.create_task(s.comment(ball))
         await asyncio.sleep(0)

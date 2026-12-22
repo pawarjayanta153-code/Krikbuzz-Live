@@ -20,7 +20,7 @@ python manage_admin.py
 - A single asyncio ticker generates a delivery every 2.5 seconds. Wides add one run without advancing legal balls. Each game has two innings of up to 120 legal balls. Sequence numbers continue across games.
 - The database commits the ball snapshot and over points together. A unique key limits each account to one pick per game, innings and over. Predict over N+1 during over N. The innings-ending delivery opens the short window for over 1 of the chase or next game. The first delivery, including a wide, locks that pick. Rankings are cumulative.
 - The browser remembers the last sequence number. The server registers a queue before replaying stored deliveries and sends queued events afterwards. At high traffic measure network bandwidth, memory per socket and slow consumers. Scaling needs a shared database, one simulator and cross-instance event distribution.
-- Set GROQ_API_KEY in the server environment to enable Groq. MODEL overrides openai/gpt-oss-20b. Ball commentary runs in the background. Questions select a predefined fact so numeric answers come from stored state. Chat text and questions go to Groq when enabled. Without a key, local commentary, limited question patterns and a basic word filter run locally. These fallbacks do not meet the full AI requirement.
+- Set GROQ_API_KEY in the server environment to enable Groq. MODEL overrides openai/gpt-oss-20b. Ball commentary runs in the background. Questions select a predefined fact so numeric answers come from stored state. Chat text and questions go to Groq when enabled. Without either provider, local commentary, limited question patterns and a basic word filter run locally. These fallbacks do not meet the full AI requirement.
 - Production uses Neon PostgreSQL through DATABASE_URL in Render. Local development defaults to SQLite (match.db). Keep a single simulator and monitor storage growth. Render Free can sleep, pausing play and delaying the first request.
 - Tests use an isolated memory database. Repeat load testing on the deployed URL before submission.
 
@@ -30,9 +30,9 @@ Stop the server with Ctrl+C. Extract the ZIP into the folder containing server.p
 
 - Load once online, allow the service worker to install, then reload offline. Only public score data and the app shell are cached. The displayed time is the last saved ball. Use HTTPS or loopback.
 - Voice uses browser speech recognition in English (India) and submits the transcript. The browser may use a remote speech service. Use typed questions if unsupported.
-- Signed-in fans can opt in to device-level wicket alerts for one hour. See DEPLOY.md for Web Push setup. Redis is not implemented.
+- Signed-in fans can opt in to device-level wicket alerts for one hour. See DEPLOY.md for Web Push setup. An optional Redis relay can share the broadcast load. See DEPLOY.md.
 - The graph shows cumulative runs per over at each over end, including the current partial over. Profile totals and leaderboard span demo games.
-- At innings end three stored-data highlights appear. Groq can select three facts when connected and within quota. This is a selection task, not free-form generation. Local commentary uses a small outcome-conditioned bigram model on every delivery. When viewers are connected and quota allows, Groq selects a verified broadcast sentence for that delivery. The local limiter counts attempts, not tokens. If Groq is configured but unavailable, moderation may temporarily block chat submissions.
+- At innings end three stored-data highlights appear. Groq can select three facts when connected and within quota. This is a selection task, not free-form generation. Local commentary uses a small outcome-conditioned bigram model on every delivery. When viewers are connected and quota allows, Groq can generate constrained wording and context for that delivery. A private Ollama endpoint can attempt this for every new delivery without using hosted quota. The local limiter counts attempts, not tokens. If Groq is configured but unavailable, moderation may temporarily block chat submissions.
 
 ## Verification
 Run py test_contract.py and py test_app.py from the project folder on Windows. Both use an in-memory database without Groq credentials. The first drives the simulator manually and mocks model replies for moderation and Q&A. The second uses the timer and 50 local sockets. Verify provider behaviour and network latency separately after deployment. Sign out online to revoke the current bearer token.
@@ -55,7 +55,7 @@ Local tests cover auth, score simulation, replay, fan-out, chat limits, simulate
 | Stage | Tool | Use and review |
 |---|---|---|
 | Development | ChatGPT and Codex | Generated and iterated on Python, interface, test cases, packaging and deployment instructions. Local contract tests and browser checks informed revisions. |
-| Runtime | Groq openai/gpt-oss-20b | Labels questions, selects a validated ball-specific sentence, moderates messages and selects three stored highlights. Live scores and numeric answers come from the simulator. |
+| Runtime | Groq openai/gpt-oss-20b | Labels questions, generates a constrained commentary plan, moderates messages and selects three stored highlights. Live scores and numeric answers come from the simulator. |
 | Troubleshooting | ChatGPT and Codex | Diagnosed authentication, model availability and rate limits using redacted screenshots. Added cooldowns, caching and local fallbacks. |
 
 
@@ -80,3 +80,10 @@ python check_live.py https://krikbuzz-live-five.vercel.app
 ```
 
 The live check compares 50 sockets across seven fresh deliveries. It then disconnects one socket for two deliveries and verifies replay over HTTP and WebSocket before the next ball. Synchronize the client clock before interpreting absolute latency. Browser rendering and cold starts require separate checks.
+
+
+## Two-instance demo and AI checks
+
+For a local PostgreSQL, Redis, Python primary, Python relay and Node gateway, run `docker compose up -d --build --wait` and open http://localhost:8090. The separate local demo has its own accounts and score history. Stop with `docker compose down`. See DEPLOY.md for optional private inference and hosted activation. Run `python verify.py` for six isolated suites, `python test_scale.py` for a separate Redis integration test (Linux, redis-server on PATH, npm ci), and `python test_ai_live.py` with a warmed private Ollama model for sample commentary, moderation, questions and outage handling.
+
+AI usage log update: Codex helped implement the optional relay, reconnect logic, model adapters, tests, local deployment and walkthrough notes. The local Qwen trial used qwen2.5:0.5b. This is a sample integration check, not a guarantee of reliable multilingual moderation. Verified numeric facts come from the ball snapshot. Provider output controls only validated fields.
