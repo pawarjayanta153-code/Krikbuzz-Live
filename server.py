@@ -43,10 +43,40 @@ def start(game=1, i=1, target=0):
 last = q("select data from balls order by seq desc limit 1").fetchone()
 state = json.loads(last[0]) if last else start()
 peers = {}
+# Keep only committed deliveries, bounded independently of match duration.
+recent = OrderedDict(q("SELECT seq,data FROM balls ORDER BY seq DESC LIMIT 320").fetchall()[::-1])
+
+
+def remember(event, payload=None):
+    seq = event["seq"]
+    if event["type"] == "ball":
+        recent[seq] = payload or json.dumps(event)
+        while len(recent) > 320:
+            recent.popitem(last=False)
+    elif event["type"] == "comment" and seq in recent:
+        stored = json.loads(recent[seq])
+        stored.update(line=event["line"], commentarySource=event["commentarySource"])
+        recent[seq] = json.dumps(stored)
+
+
+def replay_pages(n, boundary):
+    # Skip DB round trips for up-to-date clients and short reconnects.
+    while n < boundary:
+        end = min(n+128, boundary)
+        page = [recent.get(i) for i in range(n+1, end+1)]
+        if None in page:
+            page = [row[0] for row in q(
+                "SELECT data FROM balls WHERE seq>? AND seq<=? ORDER BY seq", (n,end))]
+        if len(page) != end-n:
+            raise RuntimeError("Incomplete stored replay")
+        yield page
+        n = end
 
 
 def broadcast(event):
     data = json.dumps(event)
+    if event.get("type") in ("ball","comment"):
+        remember(event,data)
     bus.publish(data)
     for ws, queue in list(peers.items()):
         if queue.full():
@@ -160,7 +190,7 @@ def deliver(seed=False):
     )
     s["line"] = compose(s, "ABC")
     s["commentarySource"] = "local-bigram"
-    if not seed and mark in styles:
+    if not seed and mark in styles and not match_ai.URL:
         order, phrase = styles[mark]
         s["line"] = compose(s, order, phrase)
         s["commentarySource"] = "groq-cached-style"
@@ -194,14 +224,19 @@ def deliver(seed=False):
             storage.db.rollback()
         raise
     state = s
+    if seed:
+        remember(s)
     if not seed:
         broadcast(s)
         if mark == "W" and wicket_push.public:
             asyncio.create_task(wicket_push.notify(s.copy()))
         if s["done"]:
             asyncio.create_task(recap(s.copy()))
-        if match_ai.URL or (key and mark not in styles and (peers or bus.listeners)):
+        if match_ai.URL:
             asyncio.create_task(comment(deepcopy(s)))
+        elif key and (peers or bus.listeners) and len(styles) < len(CORPUS):
+            if not plan_lock.locked() and time.monotonic() >= next_plan:
+                asyncio.create_task(prepare_styles(deepcopy(s)))
     return True
 
 
@@ -397,6 +432,61 @@ def compose(s, order, phrase=None):
     return f"{first} — {second}. {last}"
 
 
+plan_lock = asyncio.Lock()
+next_plan = 0
+ai_status = {"commentary":"Waiting for play", "recap":"Waiting for innings end"}
+q("CREATE TABLE IF NOT EXISTS call_plans (id INTEGER PRIMARY KEY, data TEXT)")
+
+
+def install_plan(plan):
+    # A choice is a zero-based index into a vocabulary for ONE outcome.
+    # No provider-supplied text or statistics can enter the scorecard.
+    if not isinstance(plan,dict) or set(plan) != set(CORPUS):
+        return False
+    if any(type(i) is not int or not 0 <= i < len(CORPUS[k]) for k,i in plan.items()):
+        return False
+    styles.update({k:("ABC",CORPUS[k][i]) for k,i in plan.items()})
+    return True
+
+
+def restore_plan():
+    row = q("SELECT data FROM call_plans WHERE id=1").fetchone()
+    if row:
+        try:
+            if install_plan(json.loads(row[0])):
+                ai_status["commentary"] = "Saved Groq plan"
+        except ValueError:
+            pass
+
+
+restore_plan()
+
+
+async def prepare_styles(ball):
+    global next_plan
+    async with plan_lock:
+        if time.monotonic() < next_plan or len(styles) == len(CORPUS):
+            return
+        next_plan = time.monotonic()+65
+        diagnostics = []
+        raw = await model(
+            "Choose a concise cricket phrase for EACH outcome. Return only one JSON object "
+            "with all eight input keys and zero-based integer phrase indices. No prose.",
+            CORPUS, diagnostics, commentary=True)
+        try:
+            plan = json.loads(raw)
+        except (ValueError, TypeError):
+            plan = None
+        if not install_plan(plan):
+            ai_status["commentary"] = diagnostics[0] if diagnostics else "Invalid plan, local fallback"
+            return
+        q("INSERT INTO call_plans VALUES (1,?) ON CONFLICT (id) DO UPDATE SET data=excluded.data",
+          (json.dumps(plan),))
+        ai_status["commentary"] = "Groq plan saved"
+        order, phrase = styles[ball["mark"]]
+        publish_line(ball, compose(ball,order,phrase), "groq-cached-style")
+
+
 async def comment(s):
     # Only validated fields can enter a sentence. All numbers come from this snapshot.
     phrases = list(CORPUS[s["mark"]])
@@ -425,6 +515,10 @@ async def comment(s):
     if generated["context"] == "score":
         response = response.removesuffix(facts["context"]) + (
             f"{teams[s['innings']-1]} {s['total']}/{s['wickets']} after {s['overs']} overs.")
+    publish_line(s, response, source)
+
+
+def publish_line(s, response, source):
     s["line"] = response
     s["commentarySource"] = source
     q("update balls set data=? where seq=?", (json.dumps(s), s["seq"]))
@@ -434,6 +528,34 @@ async def comment(s):
 
 
 q("CREATE TABLE IF NOT EXISTS recaps(seq INTEGER PRIMARY KEY, data TEXT)")
+
+def rank_highlights(rows, top, big, wicket):
+    """Extractive ranking. Link facts that share deliveries and prefer distinct evidence."""
+    groups = [
+        {b["seq"] for b in rows if b["batter"] == top},
+        {b["seq"] for b in rows if b["over"] == big["over"]},
+        {b["seq"] for b in rows if b["mark"] in ("4","6")},
+        {b["seq"] for b in rows if b["mark"] == "+"} if not wicket else {wicket["seq"]},
+        {b["seq"] for b in rows if b["legalBall"]},
+    ]
+    def similarity(i,j):
+        return len(groups[i] & groups[j]) / max(1,len(groups[i] | groups[j]))
+    # Personalized PageRank over five fact nodes, including isolated nodes.
+    weight = [3,2,1 if groups[2] else 0,3 if wicket else int(bool(groups[3])),1]
+    prior = [v/sum(weight) for v in weight]
+    links = []
+    for i in range(5):
+        row = [similarity(i,j) if i != j else 0 for j in range(5)]
+        links.append([v/sum(row) for v in row] if sum(row) else prior)
+    rank = prior
+    for _ in range(15):
+        rank = [.45*prior[j]+.55*sum(rank[i]*links[i][j] for i in range(5)) for j in range(5)]
+    result = []
+    while len(result)<3:
+        candidates = [i for i in range(5) if i not in result]
+        result.append(max(candidates,key=lambda i:rank[i]-.16*sum(similarity(i,j) for j in result)))
+    return result
+
 
 async def recap(s):
     rows = []
@@ -471,7 +593,15 @@ async def recap(s):
         event.update(lines=[facts[i] for i in indices],source=source)
         q("INSERT INTO recaps VALUES (?,?) ON CONFLICT (seq) DO UPDATE SET data=excluded.data",(s["seq"],json.dumps(event)))
         broadcast(event)
-    save([0,1,2],"Match highlights")
+    # Prefer a match-defining event over a generic boundary total.
+    falls = [b for b in rows if b["mark"] == "W"]
+    wicket = None
+    if falls:
+        wicket = max(falls,key=lambda b:b["stats"][b["batter"]][0])
+        name = wicket["batter"]
+        facts[3] = f"{wicket['bowler']} dismissed {name} for {wicket['stats'][name][0]} in over {wicket['over']}."
+    save(rank_highlights(rows,top,big,wicket),"Local ranking · innings highlights")
+    ai_status["recap"] = "Stored facts"
     if not (match_ai.URL or (key and (peers or bus.listeners))):
         return
     fields = {k:list("01234") for k in ("first","second","third")}
@@ -481,10 +611,18 @@ async def recap(s):
     provider = "Ollama"
     if not valid_ids(ids):
         provider = "Groq"
+        diagnostics = []
         result = await model(prompt + " Return exactly three different digits from 0 to 4, without spaces.",
-                             dict(enumerate(facts)), commentary="recap")
-        ids = list(result.strip()) if isinstance(result,str) else []
+                             dict(enumerate(facts)), diagnostics, commentary="recap")
+        ai_status["recap"] = diagnostics[0] if diagnostics else "Invalid ranking, stored facts"
+        clean = result.strip() if isinstance(result,str) else ""
+        # Accept plain indices or a JSON array, never extract digits from prose.
+        if re.fullmatch(r"\[\s*[0-4]\s*,\s*[0-4]\s*,\s*[0-4]\s*\]",clean):
+            ids = list(map(str,json.loads(clean)))
+        else:
+            ids = list(clean)
     if valid_ids(ids):
+        ai_status["recap"] = provider + " ranked facts"
         save(list(map(int,ids)), provider + " · AI-selected highlights")
 
 
@@ -519,8 +657,10 @@ async def socket(r):
     # Freeze the replay boundary before yielding control to the live ticker.
     boundary = state.get("seq", 0)
     async def send():
-        for x in q("select data from balls where seq>? and seq<=? order by seq", (n,boundary)):
-            await ws.send_str(x[0])
+        for page in replay_pages(n,boundary):
+            for payload in page:
+                await ws.send_str(payload)
+            await asyncio.sleep(0)
         while True:
             await ws.send_str(await queue.get())
 
@@ -648,7 +788,7 @@ async def api(r):
             raise web.HTTPForbidden()
         calls=q("select count(*) from groq_calls where at>?",(time.time()-86400,)).fetchone()[0]
         return reply(dict(viewers=len(peers),game=state["game"],seq=state["seq"],
-                          configured=bool(key),calls=calls))
+                          configured=bool(key),calls=calls,ai=ai_status))
     if action == "simulate":
         if role != "admin":
             raise web.HTTPForbidden()
@@ -844,14 +984,14 @@ async def ticker(app):
     async def loop():
         deadline = time.monotonic()
         while True:
-            deadline = max(deadline + 2.5, time.monotonic() + 0.05)
+            deadline = max(deadline + 2.35, time.monotonic() + 0.05)
             await asyncio.sleep(max(0, deadline - time.monotonic()))
             try:
                 deliver()
             except connection_errors:
                 logging.warning("Match clock reconnecting to PostgreSQL")
                 await recover_storage()
-                deadline = time.monotonic() - 2.45
+                deadline = time.monotonic() - 2.30
             except Exception:
                 logging.exception("Unexpected match clock failure")
                 if not url:

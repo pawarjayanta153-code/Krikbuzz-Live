@@ -1763,7 +1763,8 @@
         (a.configured ? "configured" : "off") +
         " · " +
         a.calls +
-        " attempts in 24h";
+        " attempts in 24h" +
+        (a.ai ? "\nCommentary · " + a.ai.commentary + "\nRecap · " + a.ai.recap : "");
     }
     $("advance").onclick = async () => {
       $("advance").disabled = true;

@@ -5,7 +5,7 @@ flowchart LR
  Browser -->|HTTPS assets| Vercel
  Browser -->|REST and WSS| Gateway[Vercel Node gateway]
  Gateway -->|HTTPS and WSS| App[Single aiohttp process]
- Ticker[2.5 second ticker] --> App
+ Ticker[2.35 second ticker] --> App
  App --> PG[(Neon PostgreSQL)]
  App -->|AI within budget| Groq
  App -->|optional local inference| Ollama
@@ -42,6 +42,12 @@ The relay subscribes before reading history. It discards old sequences and repai
 
 ### Delivery and recap constraints
 
-The primary broadcasts a committed ball before scheduling provider work. Groq plans are validated against the outcome vocabulary. A per-process cache stores only the order and phrase for each mark. The immediate line reports groq-cached-style when a plan is reused. No past scores are inserted. Ollama can still perform fresh background inference if configured. A local bigram model covers cache misses and quota failures.
+The primary broadcasts a committed ball before scheduling provider work. Groq plans are validated against the outcome vocabulary. The call_plans table stores eight vocabulary indices in one row. Startup validates and restores those choices. The immediate line reports groq-cached-style when a plan is reused. No past scores are inserted. Ollama can still perform fresh background inference if configured. A local bigram model covers cache misses and quota failures.
 
-At innings end the primary reads deliveries backward in pages to the innings boundary, stores three deterministic facts and publishes them. A valid ranking of three distinct fact indices replaces that selection for the same sequence. The score, chase result and all numbers come from stored data. Rate limits can prevent AI selection. The browser ignores older summaries.
+At innings end the primary reads deliveries backward in pages to the innings boundary, ranks five facts using shared deliveries, stores three distinct highlights and publishes them. A valid ranking of three distinct fact indices replaces that selection for the same sequence. The score, chase result and all numbers come from stored data. Rate limits can prevent AI selection. The browser ignores older summaries.
+
+### Reconnect and recovery
+
+Each process retains the last 320 committed deliveries in sequence order and applies commentary corrections. The socket captures its boundary and registers the live queue before replay. Older ranges use ordered pages of at most 128 rows from storage. Readers yield between pages. A slow consumer can still fill the bounded queue and must reconnect from its own cursor.
+
+The gateway checks sequence continuity, retries a closed primary up to twice between deliveries, and switches a stalled relay to primary. A relay cannot generate balls while the writer is offline. Timeouts can exceed the one-second objective during failover. Synchronous remote database commits, platform sleep, and network delays remain latency risks.

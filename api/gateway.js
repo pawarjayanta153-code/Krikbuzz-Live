@@ -42,8 +42,13 @@ sockets.on('connection',(client,req)=>{
  const since=params.get('since')||'0'
  if(!/^\d{1,19}$/.test(since))return client.close(1008)
  const relay=process.env.WS_RELAY_URL
- const useRelay=relay && Math.random()<0.5
- let cursor=since, upstream
+ let relayOrigin
+ try {
+  const parsed=new URL(relay)
+  if(['https:','http:'].includes(parsed.protocol) && parsed.origin!==origin)relayOrigin=parsed.origin
+ } catch { /* optional relay unavailable */ }
+ const useRelay=relayOrigin && Math.random()<0.5
+ let cursor=since, upstream, retries=0, reconnect
  function attach(host, secondary){
   const url=new URL('/ws',host)
   url.protocol=url.protocol==='https:'?'wss:':'ws:'
@@ -52,7 +57,7 @@ sockets.on('connection',(client,req)=>{
   let timer
   function watch(){
    clearTimeout(timer)
-   if(secondary) timer=setTimeout(()=>socket.terminate(),6500)
+   timer=setTimeout(()=>socket.terminate(),secondary?4000:6500)
   }
   socket.on('open',watch)
   socket.on('message',data=>{
@@ -64,6 +69,7 @@ sockets.on('connection',(client,req)=>{
      if(event.seq<=Number(cursor))return
      if(event.seq!==Number(cursor)+1)return socket.terminate()
      cursor=String(event.seq)
+     retries=0
      watch()
     }
     client.send(data,{binary:false})
@@ -74,11 +80,18 @@ sockets.on('connection',(client,req)=>{
    clearTimeout(timer)
    if(client.readyState!==WebSocket.OPEN)return
    if(secondary)attach(origin,false)
-   else client.close(1011)
+   else if(retries<2){
+    const next=++retries
+    reconnect=setTimeout(()=>{
+     if(client.readyState!==WebSocket.OPEN)return
+     const viaRelay=Boolean(relayOrigin && next===1)
+     attach(viaRelay?relayOrigin:origin,viaRelay)
+    },100*next+Math.random()*150)
+   }else client.close(1011)
   })
  }
  client.on('error',()=>upstream?.terminate())
- client.on('close',()=>upstream?.terminate())
- attach(useRelay?new URL(relay).origin:origin,Boolean(useRelay))
+ client.on('close',()=>{clearTimeout(reconnect);upstream?.terminate()})
+ attach(useRelay?relayOrigin:origin,Boolean(useRelay))
 })
 export default server

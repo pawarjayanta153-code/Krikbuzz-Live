@@ -54,4 +54,8 @@ py check_live.py http://localhost:8090
 docker compose --profile ai down
 ```
 
-The first model download needs disk space and network access. Check individual delivery commentarySource values in the balls API. Look for ollama, groq or local-bigram. Cold model startup can cause early fallbacks. Running Docker locally does not modify the hosted deployment.
+The first model download needs disk space and network access. Check individual delivery commentarySource values in the balls API. Look for ollama, groq, groq-cached-style or local-bigram. Cold model startup can cause early fallbacks. Running Docker locally does not modify the hosted deployment.
+
+### Release rollout
+
+Existing environment variables and limits remain unchanged. The backend database role must be able to create the call_plans table. Deploy the same commit to primary, relay and Vercel. Check both Render health endpoints, then run the public check from README. If relay routing fails, remove WS_RELAY_URL and redeploy Vercel to route to primary. Free instances can sleep. Check shared hours and monitoring through January 31.
