@@ -779,11 +779,38 @@
       #metrics small {
         font-size: 10px;
       }
-    }</style
+    }
+    :focus-visible {outline:3px solid #1269d3;outline-offset:3px;box-shadow:0 0 0 3px white}
+    [id] {scroll-margin-top:9rem}
+    .skip {position:fixed;left:1rem;top:-10rem;z-index:9999;background:white;color:#103a30;padding:1rem}
+    .skip:focus {top:1rem}
+    #summary {border-top:4px solid #77bc32}
+    #summary h2 {margin:6px 0}
+    #summary ol {padding-left:1.4rem;margin-bottom:0}
+    #summary li {padding:5px 0;line-height:1.45}
+    #summary li::marker {color:#258760;font-weight:bold}
+    #summary,#answer,#problem,#messages {overflow-wrap:anywhere}
+    #ask[aria-busy=true] {opacity:.75}
+    #chatStatus:empty {display:none}
+    @media(max-width:600px){
+      button,input {min-height:44px}
+      input {font-size:16px}
+      #ask {display:grid;grid-template-columns:minmax(0,1fr) auto auto;gap:6px}
+      #ask input {grid-column:1/-1;width:100%;min-width:0}
+      #ask button {grid-column:span 1}
+      #ask button:last-child {grid-column:2/-1}
+      #tabs {display:flex;flex-wrap:wrap;gap:4px}
+      #tabs button {flex:1;padding:7px 5px;font-size:13px}
+    }
+    @media(prefers-reduced-motion:reduce){
+      *,*::before,*::after {animation:none!important;transition:none!important;scroll-behavior:auto!important}
+    }
+    </style
   ><link rel="manifest" href="/manifest.webmanifest" /><link
     rel="icon"
     href="/icon.svg"
   />
+  <a href="#main" class="skip">Skip to match</a>
   <header>
     <nav>
       <strong>◉ Krikbuzz <em>Live</em></strong>
@@ -794,7 +821,7 @@
       <button class="go" id="login">Sign in</button>
     </nav>
   </header>
-  <main>
+  <main id="main" tabindex="-1">
     <div id="network" role="status" hidden style="padding:12px 16px;border-left:4px solid #83bf33;margin:12px 0;background:rgba(128,160,115,.15);border-radius:8px">
       <span id="networkText"></span>
       <button id="retryNow">Retry now</button>
@@ -850,8 +877,8 @@
       <div id="flash"></div>
     </article>
     <div id="lastGame" hidden></div>
-    <dialog id="usercard">
-      <h2>Fan profile</h2>
+    <dialog id="usercard" aria-labelledby="profileHeading">
+      <h2 id="profileHeading">Fan profile</h2>
       <p id="bio"></p>
       <div id="adminPanel" hidden>
         <h2>Admin dashboard</h2>
@@ -867,7 +894,7 @@
             <button class="active">Commentary</button><button>Scorecard</button
             ><button>Leaderboard</button>
           </div>
-          <div id="feed" aria-label="Match coverage">Loading match…</div>
+          <div id="feed" role="region" tabindex="0" aria-label="Match coverage">Loading match…</div>
         </section>
         <section>
           <div class="row">
@@ -884,7 +911,7 @@
           ></progress>
           <div id="falls"></div>
         </section>
-        <section id="summary" hidden></section>
+        <section id="summary" aria-live="polite" aria-atomic="true" hidden></section>
       </div>
       <aside>
         <section id="predict">
@@ -898,11 +925,11 @@
         </section>
         <section id="fans">
           <h2>Fan chat</h2>
-          <div id="messages" role="log" aria-label="Fan chat"></div>
+          <div id="messages" tabindex="0" role="log" aria-label="Fan chat"></div>
           <div id="reactions" role="group" aria-label="Quick reactions">
             <button>Great shot!</button><button>Well bowled!</button><button>What a match!</button>
           </div>
-          <form id="chat">
+          <p id="chatStatus" role="status"></p><form id="chat">
             <input
               placeholder="Join the conversation"
               aria-label="Chat message"
@@ -914,13 +941,13 @@
         <section id="questions">
           <h2>✦ Ask the match</h2>
           <div id="suggest">
-            <button>Boundaries</button><button>Runs needed</button
+            <button>Top scorer</button><button>Boundaries</button><button>Runs needed</button
             ><button>Wickets lost</button><button>Balls left</button>
           </div>
           <form id="ask">
             <input
               required
-              aria-label="Question"
+              aria-label="Question about this innings" maxlength="300"
               placeholder="Who is the top scorer?"
             /><button type="button" id="mic">Voice</button
             ><button class="go">Ask</button>
@@ -930,7 +957,7 @@
       </aside>
     </div>
   </main>
-  <dialog id="auth">
+  <dialog id="auth" aria-labelledby="title">
     <form id="account">
       <div class="row">
         <h2 id="title">Sign in</h2>
@@ -938,13 +965,13 @@
           ×
         </button>
       </div>
-      <input hidden id="fullname" placeholder="Name" maxlength="32" /><input
-        id="email"
+      <input hidden id="fullname" aria-label="Name" autocomplete="name" placeholder="Name" maxlength="32" /><input
+        id="email" aria-label="Email" autocomplete="email"
         type="email"
         placeholder="Email"
         required
       /><input
-        id="password"
+        id="password" aria-label="Password, minimum 8 characters"
         type="password"
         placeholder="Password (8+ characters)"
         required
@@ -1389,6 +1416,16 @@
           if (i === 2) leaders();
         }),
     );
+    $("tabs").addEventListener("keydown", e => {
+      const buttons = Array.from($("tabs").children).filter(b => b.getClientRects().length);
+      const i = buttons.indexOf(e.target);
+      const next = {ArrowLeft:i-1,ArrowRight:i+1,Home:0,End:buttons.length-1}[e.key];
+      if (i < 0 || typeof next !== "number") return;
+      e.preventDefault();
+      const button = buttons[(next+buttons.length)%buttons.length];
+      button.focus();
+      button.click();
+    });
     function message(m) {
       let el = $("messages");
       if (!el.children.length) el.textContent = "";
@@ -1405,14 +1442,27 @@
     for (let id of ["chat", "ask"])
       $(id).onsubmit = async (e) => {
         e.preventDefault();
-        let input = $(id).firstElementChild;
-        let a = await api(id, {
-          [id === "chat" ? "text" : "question"]: input.value,
-        });
-        if (a.answer)
-          $("answer").textContent =
-            a.answer + " · " + (a.source || "Match data");
-        input.value = "";
+        const form = $(id), input = form.firstElementChild;
+        if (form.getAttribute("aria-busy") === "true") return;
+        const output = $(id === "ask" ? "answer" : "chatStatus");
+        const value = input.value;
+        if (!value.trim()) {
+          output.textContent = id === "ask" ? "Enter a question." : "Enter a message.";
+          input.focus();
+          return;
+        }
+        form.setAttribute("aria-busy","true");
+        output.textContent = id === "ask" ? "Checking the scorecard…" : "Sending…";
+        try {
+          const a = await api(id, {[id === "chat" ? "text" : "question"]: value});
+          output.textContent = id === "ask" ? a.answer + " · " + (a.source || "Match data") : "";
+          if (input.value === value) input.value = "";
+        } catch (error) {
+          output.textContent = $("auth").open ? "Sign in and try again." :
+            navigator.onLine ? error.message : "Offline. Reconnect and try again.";
+        } finally {
+          form.removeAttribute("aria-busy");
+        }
       };
     let failures = 0, replayTimer, retryTimer, pendingRetry, warmTimer;
     function waiting() {
@@ -1672,12 +1722,9 @@
       $("summary").dataset.seq = b.seq;
       $("summary").hidden = false;
       $("summary").innerHTML =
-        "<small>" +
-        esc(b.source) +
-        "</small><h3>" +
-        esc(b.title) +
-        "</h3>" +
-        b.lines.map((x) => "<p>" + esc(x) + "</p>").join("");
+        "<small>" + esc(b.source) + "</small><h2>" + esc(b.title) + "</h2>" +
+        (b.headline ? "<strong>" + esc(b.headline) + "</strong>" : "") +
+        "<ol>" + b.lines.map(x => "<li>" + esc(x) + "</li>").join("") + "</ol>";
     }
     function analytics(current, s) {
       const count = (mark) => current.filter((b) => b.mark === mark).length;

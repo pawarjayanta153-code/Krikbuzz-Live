@@ -67,7 +67,7 @@ Local tests cover auth, score simulation, replay, fan-out, chat limits, simulate
 - Score updates reconnect using the last sequence on gaps or a 15-second stall. The offline snapshot stores up to 350 public deliveries.
 - Codex assisted with the commentary model, reconnect handling, prediction windows, chat safeguards, accessibility and tests. Provider responses in unit tests are simulated. Review these changes and verify live behaviour on your own deployment.
 
-Run the following from the project directory. The first six commands use isolated storage. The final command checks a deployed server without creating an account or posting messages.
+Run the following from the project directory. The first seven commands use isolated storage. The final command checks a deployed server without creating an account or posting messages.
 
 ```sh
 python test_contract.py
@@ -76,10 +76,11 @@ python test_collision.py
 python test_commentary.py
 python test_push.py
 python test_round2.py
+python test_final.py
 python check_live.py https://krikbuzz-live-five.vercel.app
 ```
 
-The live check compares 50 sockets across seven fresh deliveries. It then disconnects one socket for two deliveries and verifies replay over HTTP and WebSocket before the next ball. Synchronize the client clock before interpreting absolute latency. Browser rendering and cold starts require separate checks.
+The live check compares 50 sockets across 12 fresh deliveries with independent readers, checking all 600 delays and a maximum server interval of three seconds. It then disconnects one socket for two deliveries and verifies replay over HTTP and WebSocket before the next ball. Synchronize the client clock before interpreting absolute latency. Browser rendering and cold starts require separate checks.
 
 
 ## Two-instance demo and AI checks
@@ -87,3 +88,11 @@ The live check compares 50 sockets across seven fresh deliveries. It then discon
 For a local PostgreSQL, Redis, Python primary, Python relay and Node gateway, run `docker compose up -d --build --wait` and open http://localhost:8090. The separate local demo has its own accounts and score history. Stop with `docker compose down`. See DEPLOY.md for optional private inference and hosted activation. Run `python verify.py` for six isolated suites, `python test_scale.py` for a separate Redis integration test (Linux, redis-server on PATH, npm ci), and `python test_ai_live.py` with a warmed private Ollama model for sample commentary, moderation, questions and outage handling.
 
 AI usage log update: Codex helped implement the optional relay, reconnect logic, model adapters, tests, local deployment and walkthrough notes. The local Qwen trial used qwen2.5:0.5b. This is a sample integration check, not a guarantee of reliable multilingual moderation. Verified numeric facts come from the ball snapshot. Provider output controls only validated fields.
+
+### Commentary, recap and accessibility update
+
+Codex assisted with these changes and regression tests. A cached Groq style is a validated layout and outcome phrase, not a fresh LLM call. The in-memory cache resets on restart. Every delivery uses its own batter, bowler and figures. Without a provider, the local bigram model still produces a call. No additional API credentials are needed for the fallback.
+
+At innings end the summary includes the target or result and three facts. Only a validated selection from an AI provider receives an AI label. Under default limits, regular background calls stop at one per minute and eight per day, leaving room within the existing shared budget for summaries. Overall provider limits still apply.
+
+Use Tab to skip to the match. On a view button use Left, Right, Home or End. Questions retain their text after a failed request. Run python verify.py before deployment and python check_live.py https://krikbuzz-live-five.vercel.app after deployment.

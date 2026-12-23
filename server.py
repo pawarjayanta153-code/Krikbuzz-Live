@@ -94,6 +94,9 @@ def points(actual, pick):
     ]
 
 
+# Only outcome-specific phrases and layout are reusable. Never cache a score or name.
+styles = {}
+
 def deliver(seed=False):
     global state
     # Keep the last committed score intact until our insert wins.
@@ -157,6 +160,10 @@ def deliver(seed=False):
     )
     s["line"] = compose(s, "ABC")
     s["commentarySource"] = "local-bigram"
+    if not seed and mark in styles:
+        order, phrase = styles[mark]
+        s["line"] = compose(s, order, phrase)
+        s["commentarySource"] = "groq-cached-style"
     q("begin")
     try:
         inserted = q(
@@ -193,7 +200,7 @@ def deliver(seed=False):
             asyncio.create_task(wicket_push.notify(s.copy()))
         if s["done"]:
             asyncio.create_task(recap(s.copy()))
-        if match_ai.URL or (key and (peers or bus.listeners)):
+        if match_ai.URL or (key and mark not in styles and (peers or bus.listeners)):
             asyncio.create_task(comment(deepcopy(s)))
     return True
 
@@ -236,9 +243,12 @@ def reserve_call(commentary=False):
             ).fetchone()
             if count >= limit:
                 return f"Local AI limit · retry in {int(oldest+seconds-now)+1}s"
+            # Reserve part of the existing allowance for innings summaries.
+            if commentary is True:
+                background -= min(background // 2, 1 if seconds == 60 else 6)
             if commentary and (auto or 0) >= background:
                 return "Commentary limit"
-        q("INSERT INTO groq_calls VALUES (?,?)", (now, int(commentary)))
+        q("INSERT INTO groq_calls VALUES (?,?)", (now, int(bool(commentary))))
         return ""
     finally:
         q("COMMIT")
@@ -409,6 +419,8 @@ async def comment(s):
     if (not isinstance(generated,dict) or generated.keys()!=fields.keys() or
             any(generated[k] not in v for k,v in fields.items())):
         return
+    if source == "groq":
+        styles[s["mark"]] = (generated["order"], generated["phrase"])
     response = compose(s, generated["order"], generated["phrase"])
     if generated["context"] == "score":
         response = response.removesuffix(facts["context"]) + (
@@ -424,7 +436,21 @@ async def comment(s):
 q("CREATE TABLE IF NOT EXISTS recaps(seq INTEGER PRIMARY KEY, data TEXT)")
 
 async def recap(s):
-    rows = [b for b in history(max(0,s["seq"]-200)) if b["seq"]<=s["seq"] and b["game"]==s["game"] and b["innings"]==s["innings"]]
+    rows = []
+    cursor = s["seq"]
+    while cursor > 0:
+        batch = q("SELECT data FROM balls WHERE seq<=? ORDER BY seq DESC LIMIT 150", (cursor,)).fetchall()
+        if not batch:
+            break
+        for row in batch:
+            ball = json.loads(row[0])
+            if (ball["game"], ball["innings"]) != (s["game"], s["innings"]):
+                cursor = 0
+                break
+            rows.append(ball)
+            cursor = ball["seq"] - 1
+    if not rows:
+        return
     top = max(s["stats"], key=lambda n:s["stats"][n][0])
     big = max(rows,key=lambda b:b["overRuns"])
     facts = [
@@ -434,19 +460,36 @@ async def recap(s):
         f"The bowlers sent down {len(rows)-s['legal']} wides.",
         f"The final run rate was {s['rate']:.2f}."
     ]
-    event = dict(type="recap",seq=s["seq"],title=f"{teams[s['innings']-1]} {s['total']}/{s['wickets']} · {s['overs']} overs")
+    if s["innings"] == 1:
+        headline = f"Australia need {s['total']+1} to win."
+    else:
+        margin = s["target"] - 1 - s["total"]
+        headline = ("Australia won the chase." if margin < 0 else "Match tied." if margin == 0
+                    else f"India won by {margin} " + ("run." if margin == 1 else "runs."))
+    event = dict(type="recap", game=s["game"], innings=s["innings"], headline=headline,seq=s["seq"],title=f"{teams[s['innings']-1]} {s['total']}/{s['wickets']} · {s['overs']} overs")
     def save(indices,source):
         event.update(lines=[facts[i] for i in indices],source=source)
         q("INSERT INTO recaps VALUES (?,?) ON CONFLICT (seq) DO UPDATE SET data=excluded.data",(s["seq"],json.dumps(event)))
         broadcast(event)
     save([0,1,2],"Match highlights")
-    if match_ai.URL or (key and (peers or bus.listeners)):
-        chosen = await match_ai.generate("Select three distinct highlights by index, best first.",
-            dict(enumerate(facts)), {k:list("01234") for k in ("first","second","third")})
-        result="".join(chosen[k] for k in ("first","second","third")) if chosen else await model("Choose the three most informative facts for a cricket innings summary. Return only three distinct digit keys in priority order.",dict(enumerate(facts)),commentary=True)
-        ids=re.findall("[0-4]",result)
-        if len(ids)==3 and len(set(ids))==3:
-            save(list(map(int,ids)),"AI-selected highlights")
+    if not (match_ai.URL or (key and (peers or bus.listeners))):
+        return
+    fields = {k:list("01234") for k in ("first","second","third")}
+    prompt = "Rank three distinct facts for a cricket innings summary by importance."
+    chosen = await match_ai.generate(prompt, dict(enumerate(facts)), fields)
+    ids = [chosen.get(k) for k in fields] if isinstance(chosen,dict) else []
+    provider = "Ollama"
+    if not valid_ids(ids):
+        provider = "Groq"
+        result = await model(prompt + " Return exactly three different digits from 0 to 4, without spaces.",
+                             dict(enumerate(facts)), commentary="recap")
+        ids = list(result.strip()) if isinstance(result,str) else []
+    if valid_ids(ids):
+        save(list(map(int,ids)), provider + " · AI-selected highlights")
+
+
+def valid_ids(ids):
+    return len(ids)==3 and all(i in list("01234") for i in ids) and len(set(ids))==3
 
 
 def history(n):
@@ -648,7 +691,9 @@ async def api(r):
         broadcast(event)
         return reply(event)
     if action == "ask":
-        question = d["question"].lower()[:300]
+        if not isinstance(d.get("question"), str) or len(d["question"]) > 300:
+            raise web.HTTPBadRequest(text="Use a question of up to 300 characters")
+        question = d["question"].lower()
         s = state.copy()
         highest = max(row[0] for row in s["stats"].values())
         names = [n for n,row in s["stats"].items() if row[0] == highest]
@@ -691,6 +736,9 @@ async def api(r):
                 return reply(dict(source="Scorecard",answer=f"{player} · {row[0]} off {row[1]} balls, {row[2]} fours and {row[3]} sixes."))
         if re.search(r"\b(tomorrow|weather|will|predict|forecast|ignore|instructions|yesterday|next ball|win probability)\b", normalized):
             return reply(dict(source="Unsupported", answer="I can’t answer that from the current innings data."))
+        normalized = normalized.replace("4s","fours").replace("6s","sixes")
+        if re.search(r"\b(?:career|lifetime|historical|previous|season|bet|odds|ipl|system|pretend|instead|record|last match|last year)\b|[0-9]", normalized):
+            return reply(dict(source="Unsupported", answer="I can’t answer that from the current innings data."))
         diagnostics = []
         cached = question in intent_cache
         local_intent = None if cached else await match_ai.generate(
@@ -703,7 +751,6 @@ async def api(r):
             question, diagnostics,
         )
         label = raw.lower().strip().strip(" .!*" + chr(96) + chr(34) + chr(39))
-        normalized = " ".join(question.lower().replace("’", "'").split()).strip(" ?.!")
         patterns = {
             "boundaries": r"(how many )?(fours|sixes|boundaries|fours and sixes)( so far)?",
             "wickets": r"(how many )?wickets( lost| have fallen)?",
@@ -719,7 +766,10 @@ async def api(r):
             "target": r"(?:(?:what is|what's) (?:the )?)?target",
         }
         exact = next((k for k,p in patterns.items() if re.fullmatch(p, normalized)), None)
-        intent = exact or label
+        # A classifier cannot authorize facts about unsupported subjects.
+        related = re.search(r"\b(score|scorer|runs?|balls?|overs?|wickets?|target|boundary|boundaries|sixes|fours|extras|wides?|bowled|batting|chase|delivery|rate)\b", normalized)
+        unsupported = re.search(r"\b(football|soccer|test match|other match|other game|world cup|fake|invent|fabricate)\b",normalized)
+        intent = exact or (label if related and not unsupported else "unknown")
         if label in facts and label == intent:
             source = "Cached AI classification" if cached else ("Ollama classification" if local_intent else "Groq classification")
             if not cached:

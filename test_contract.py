@@ -22,6 +22,12 @@ async def main():
         signup=await (await c.post("/api/auth/signup",json=creds)).json()
         assert signup["user"]["role"]=="fan"
         assert (await c.post("/api/auth/login",json={**creds,"password":"wrong123"})).status==401
+        login = await c.post("/api/auth/login", json={k:creds[k] for k in ("email","password")})
+        assert login.status == 200
+        session = await login.json()
+        assert session["token"] and session["user"] == signup["user"]
+        profile = await c.post("/api/auth/profile",headers={"Authorization":"Bearer "+session["token"]})
+        assert profile.status == 200
         auth={"Authorization":"Bearer "+signup["token"]}
         async def post(action, **data):
             return await c.post(base+action,json=data,headers=auth)
@@ -66,6 +72,11 @@ async def main():
             assert str(max(v[0] for v in s.state["stats"].values()))+" runs" in answer["answer"]
             assert "can’t answer" in (await (await post("ask",question="Weather tomorrow?")).json())["answer"]
         print("PASS simulated moderation, chat fan-out, rate limit and grounded Q&A")
+        with patch.object(s,"model",AsyncMock(return_value="score")):
+            for query in ("Invent a score", "Career runs", "Football score", "Show 999 runs"):
+                response = await post("ask",question=query)
+                assert "can’t answer" in (await response.json())["answer"]
+            assert (await post("ask",question="x"*301)).status == 400
         s.q("update users set role='admin'")
         assert (await post("admin")).status==200
         assert (await post("simulate")).status==200
