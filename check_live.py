@@ -1,11 +1,11 @@
 """Read-only contract test. Run with a synchronized system clock."""
 import asyncio
-import sys
+import argparse
 import time
 from aiohttp import ClientSession
 
 
-async def check(url):
+async def check(url, count=12):
     async with ClientSession(trust_env=True,raise_for_status=True) as c:
         async def get(path):
             async with c.get(url + path) as response:
@@ -34,7 +34,7 @@ async def check(url):
             async def read_client(ws):
                 seen=[]
                 expected = start + 1
-                while len(seen)<12:
+                while len(seen)<count:
                     event,t=await ball(ws)
                     assert type(event["seq"]) is int and event["seq"] == expected, (expected,event["seq"])
                     expected += 1
@@ -53,6 +53,7 @@ async def check(url):
                 seq=batch[0][0][0]
                 if delays: assert seq==n+1
                 n=seq
+                print("Ball",seq,"max seconds",round(max(t for _,t in batch), 4))
                 delays.extend(x[1] for x in batch)
             print("Deliveries",len(delays),"max",max(delays),"late",sum(t>=1 for t in delays))
             stamps = [event[-1] for event,_ in good[0]]
@@ -72,10 +73,18 @@ async def check(url):
             print('PASS HTTP and WebSocket replay before next ball')
             assert gap <= 3, "Simulator interval exceeded 3 seconds"
             assert all(0 <= lag < 1 for lag in delays), 'Latency target missed or clocks differ'
-            print('PASS 50 clients, 12 live balls under one second')
+            print(f'PASS 50 clients, {count} live balls under one second')
         finally:
             await asyncio.gather(*(w.close() for w in sockets))
 
 
 if __name__ == '__main__':
-    asyncio.run(check(sys.argv[1].rstrip('/')))
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("url")
+    parser.add_argument("--balls", type=int, default=12, help="Live deliveries per client (2 to 120)")
+    args = parser.parse_args()
+    if not 2 <= args.balls <= 120:
+        parser.error("--balls must be between 2 and 120")
+    if not __debug__:
+        parser.error("Run without -O so verification assertions are active")
+    asyncio.run(check(args.url.rstrip('/'), args.balls))
