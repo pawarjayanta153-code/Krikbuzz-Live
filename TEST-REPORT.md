@@ -7,3 +7,11 @@ The proposed gateway uses primary while the relay health probe is outstanding, l
 After deploying, repeat with a synchronized clock and record results separately from local checks.
 
     py check_live.py https://krikbuzz-live-five.vercel.app --balls 30
+
+## Production retest on 25 December 2026
+
+Tested https://krikbuzz-live-five.vercel.app with the command above. The initial health request returned HTTP 502. Health subsequently returned 200. On retry, 50 connected WebSocket clients received 30 consecutive live balls each. All 1,500 deliveries arrived in under one second, with a measured maximum of 0.907 seconds rounded up. The longest interval between balls was 2.353 seconds rounded up. Both HTTP and WebSocket replay passed before the next ball.
+
+This sample measures delivery after connection from one test location. It excludes startup time and does not establish continuous availability or browser rendering latency. Clock differences can affect measured latency. Check health and startup separately when testing after inactivity.
+
+All eight local suites passed. The public recap for game 37 returned three AI-selected highlights. Local simulated provider tests and this single live observation do not guarantee future provider availability.

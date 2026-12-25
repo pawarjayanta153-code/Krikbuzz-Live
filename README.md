@@ -1,11 +1,20 @@
 # Krikbuzz Live
 [Live match centre](https://krikbuzz-live-five.vercel.app/) · Public simulated T20 match with id `demo`.
 
+## Review the demo
+
+1. Open the public link in a fresh browser. The match is simulated. Check the live score and the latest commentary against Scorecard.
+2. Create a fan account as described under Environment and test logins. Predict the next over, check the settled points and ask “Who is the top scorer?” Compare the answer with the current innings at the time of the question.
+3. After loading online, disconnect briefly and reconnect. The feed should catch up in sequence. For a longer offline check, reload the cached scorecard. Predictions and chat need connectivity.
+4. For measured results and limitations see [the test report](TEST-REPORT.md). Free services can take time to wake. A successful reconnect does not guarantee every initial request succeeds.
+
+## Local setup
+
 Use Python 3.11+ in a virtual environment.
 
 ```sh
 python -m pip install -r requirements.txt
-python test_app.py
+python verify.py
 python server.py
 ```
 
@@ -103,3 +112,14 @@ Use Tab to skip to the match. On a view button use Left, Right, Home or End. Que
 Codex assisted with batch commentary, local highlight ranking, replay, gateway recovery and tests. Run python verify.py with Python assertions enabled. Run python check_live.py https://krikbuzz-live-five.vercel.app separately after all deployments finish. Absolute latency needs synchronized clocks. Testing one sample cannot establish continuous uptime.
 
 Admin Profile shows plan and recap status for this process. A Groq plan uses a single validated selection across eight outcomes. Only the current ball supplies the names and numbers. Local ranking uses personalized PageRank on delivery evidence. Local ranking and bigram commentary run without any external provider. Neither is a fresh LLM call. Check the latest recap source and commentarySource fields before describing hosted model use.
+
+
+### Extended live check
+
+Run this from a machine with a synchronized clock. The script opens 50 WebSocket connections and reads 30 new deliveries on each before testing reconnect. This creates no accounts or chat messages.
+
+```sh
+python check_live.py https://krikbuzz-live-five.vercel.app --balls 30
+```
+
+Codex assisted with the final documentation, repository review and test execution. Remote provider decisions are simulated in the isolated suites. Production responses and timing are separate observations.
